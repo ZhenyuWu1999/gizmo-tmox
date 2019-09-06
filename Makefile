@@ -88,8 +88,8 @@ OPTIMIZE = -Wall  -g   # optimization and warning flags (default)
 
 MPICHLIB = -lmpich
 
-GRACKLEINCL =
-GRACKLELIBS = -lgrackle
+GRACKLEINCL = -I$(HOME)/mylib/libgrackle/grackle-3.1.1/include
+GRACKLELIBS = -L$(HOME)/mylib/libgrackle/grackle-3.1.1/lib -lgrackle
 
 
 ifeq (NOTYPEPREFIX_FFTW,$(findstring NOTYPEPREFIX_FFTW,$(CONFIGVARS)))  # fftw installed without type prefix?
