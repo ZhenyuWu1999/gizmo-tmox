@@ -25,7 +25,12 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
 
     int field_size = 1;
 
+    All.GrackleUnits.a_value = All.cf_atime;
+
     All.GrackleFieldData.grid_rank = 3;
+    All.GrackleFieldData.grid_dimension = malloc(3*sizeof(int));
+    All.GrackleFieldData.grid_start = malloc(3*sizeof(int));
+    All.GrackleFieldData.grid_end = malloc(3*sizeof(int));
     int i;
     for (i = 0;i < 3;i++) {
         All.GrackleFieldData.grid_dimension[i] = 1; // the active dimension not including ghost zones.
@@ -34,6 +39,13 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
     }
     All.GrackleFieldData.grid_dimension[0] = field_size;
     All.GrackleFieldData.grid_end[0]       = field_size - 1;
+
+    All.GrackleFieldData.x_velocity = malloc(sizeof(gr_float));
+    All.GrackleFieldData.y_velocity = malloc(sizeof(gr_float));
+    All.GrackleFieldData.z_velocity = malloc(sizeof(gr_float));
+    All.GrackleFieldData.density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.internal_energy = malloc(sizeof(gr_float));
+    All.GrackleFieldData.metal_density = malloc(sizeof(gr_float));
 
     *All.GrackleFieldData.x_velocity          = SphP[target].VelPred[0];
     *All.GrackleFieldData.y_velocity          = SphP[target].VelPred[1];
@@ -49,8 +61,23 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
 
     gr_float tiny = 1.0e-20;
 
-#if (COOL_GRACKLE_CHEMISTRY >  0) // non-tabular
+#if (COOL_GRACKLE_CHEMISTRY >= 1) // non-tabular
     // Atomic
+
+    All.GrackleFieldData.e_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HI_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HII_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HM_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HeI_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HeII_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HeIII_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.H2I_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.H2II_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.DI_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.DII_density = malloc(sizeof(gr_float));
+    All.GrackleFieldData.HDI_density = malloc(sizeof(gr_float));
+
+
     *All.GrackleFieldData.e_density    = *All.GrackleFieldData.density * ne_guess;
 
     *All.GrackleFieldData.HI_density    = *All.GrackleFieldData.density * SphP[target].grHI;  //initialized with HYDROGEN_MASSFRAC
@@ -107,7 +134,7 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
             }
 
 	     // Assign variables back
-#if (COOL_GRACKLE_CHEMISTRY >  0) // Atomic
+#if (COOL_GRACKLE_CHEMISTRY >= 1) // Atomic
             SphP[target].grHI    = *All.GrackleFieldData.HI_density    / *All.GrackleFieldData.density;
             SphP[target].grHII   = *All.GrackleFieldData.HII_density   / *All.GrackleFieldData.density;
             SphP[target].grHM    = *All.GrackleFieldData.HM_density    / *All.GrackleFieldData.density;
@@ -122,9 +149,9 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
 #endif
             
 #if (COOL_GRACKLE_CHEMISTRY >= 3) // Atomic+(H2+H2I+H2II)+(DI+DII+HD)
-            SphP[target].grDI    = All.GrackleFieldData.DI_density    / All.GrackleFieldData.density;
-            SphP[target].grDII   = All.GrackleFieldData.DII_density   / All.GrackleFieldData.density;
-            SphP[target].grHDI   = All.GrackleFieldData.HDI_density   / All.GrackleFieldData.density;
+            SphP[target].grDI    = *All.GrackleFieldData.DI_density    / *All.GrackleFieldData.density;
+            SphP[target].grDII   = *All.GrackleFieldData.DII_density   / *All.GrackleFieldData.density;
+            SphP[target].grHDI   = *All.GrackleFieldData.HDI_density   / *All.GrackleFieldData.density;
 #endif
 #endif
             returnval = *All.GrackleFieldData.internal_energy;
@@ -195,7 +222,7 @@ void InitGrackle(void)
     
     // First, set up the units system.
     // These are conversions from code units to cgs.
-    All.GrackleUnits.comoving_coordinates = 0; //All.ComovingIntegrationOn; // 1 if cosmological sim, 0 if not
+    All.GrackleUnits.comoving_coordinates = All.ComovingIntegrationOn; // 1 if cosmological sim, 0 if not
     All.GrackleUnits.density_units        = All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam;
     All.GrackleUnits.length_units         = All.UnitLength_in_cm / All.HubbleParam;
     All.GrackleUnits.time_units           = All.UnitTime_in_s / All.HubbleParam;
@@ -203,9 +230,9 @@ void InitGrackle(void)
     All.GrackleUnits.a_units              = 1.0; // units for the expansion factor
     
     // Second, create a chemistry object for parameters and rate data.
-    chemistry_data *my_chemistry;
-    my_chemistry = malloc(sizeof(chemistry_data));
-    if (set_default_chemistry_parameters(my_chemistry) == 0) {
+    chemistry_data *my_grackle_data;
+    my_grackle_data = malloc(sizeof(chemistry_data));
+    if (set_default_chemistry_parameters(my_grackle_data) == 0) {
         fprintf(stderr, "Error in set_default_chemistry_parameters.\n");
         exit(ENDRUNVAL);
     }
@@ -220,75 +247,75 @@ void InitGrackle(void)
     //    3: Flower & Harris (2007),
     //    4: Glover (2008).
     //    These are discussed in Turk et. al. (2011). Default: 0.
-    grackle_data->three_body_rate        = 0;
+    my_grackle_data->three_body_rate        = 0;
     
 #ifdef METALS
     // Flag to enable metal cooling using the Cloudy tables. If enabled, the cooling table to be used must be specified with the grackle_data_file parameter. Default: 0.
-    grackle_data->metal_cooling          = 1;                   // metal cooling on
+    my_grackle_data->metal_cooling          = 1;                   // metal cooling on
     // Flag to enable H2 formation on dust grains, dust cooling, and dust-gas heat transfer follow Omukai (2000). This assumes that the dust to gas ratio scales with the metallicity. Default: 0.
-    grackle_data->h2_on_dust             = 0;                   // dust cooling/chemistry on
+    my_grackle_data->h2_on_dust             = 0;                   // dust cooling/chemistry on
     // Flag to enable a spatially uniform heating term approximating photo-electric heating from dust from Tasker & Bryan (2008). Default: 0.
     // If photoelectric_heating enabled, photoelectric_heating_rate is the heating rate in units of erg cm-3 s-1. Default: 8.5e-26.
     //   (Caution: this tends to heat gas even at extremely high densities to ~3000 K, when it should be entirely self-shielding)
-    grackle_data->photoelectric_heating            = 1;         // photo-electric on [but not adjusted to local background, beware!]
-    grackle_data->photoelectric_heating_rate       = 8.5e-26;
+    my_grackle_data->photoelectric_heating            = 1;         // photo-electric on [but not adjusted to local background, beware!]
+    my_grackle_data->photoelectric_heating_rate       = 8.5e-26;
 #else
-    grackle_data->metal_cooling          = 0;                   // metal cooling on
-    grackle_data->h2_on_dust             = 0;                   // dust cooling/chemistry off
-    grackle_data->photoelectric_heating            = 0;
-    grackle_data->photoelectric_heating_rate       = 8.5e-26;
+    my_grackle_data->metal_cooling          = 0;                   // metal cooling on
+    my_grackle_data->h2_on_dust             = 0;                   // dust cooling/chemistry off
+    my_grackle_data->photoelectric_heating            = 0;
+    my_grackle_data->photoelectric_heating_rate       = 8.5e-26;
 #endif
     
     // Flag to enable an effective CMB temperature floor. This is implemented by subtracting the value of the cooling rate at TCMB from the total cooling rate. Default: 1.
-    grackle_data->cmb_temperature_floor  = 1;
+    my_grackle_data->cmb_temperature_floor  = 1;
     // Flag to enable a UV background. If enabled, the cooling table to be used must be specified with the grackle_data_file parameter. Default: 0.
-    grackle_data->UVbackground           = 1;                  // UV background on
+    my_grackle_data->UVbackground           = 1;                  // UV background on
     // Flag to enable Compton heating from an X-ray background following Madau & Efstathiou (1999). Default: 0.
-    grackle_data->Compton_xray_heating   = 1;
+    my_grackle_data->Compton_xray_heating   = 1;
     
     
     // Flag to enable H2 collision-induced emission cooling from Ripamonti & Abel (2004). Default: 0.
-    grackle_data->cie_cooling                      = 0;
+    my_grackle_data->cie_cooling                      = 0;
     // Flag to enable H2 cooling attenuation from Ripamonti & Abel (2004). Default: 0
-    grackle_data->h2_optical_depth_approximation   = 0;
+    my_grackle_data->h2_optical_depth_approximation   = 0;
     
     // Intensity of a constant Lyman-Werner H2 photo-dissociating radiation field,
     //    in units of 10-21 erg s-1 cm-2 Hz-1 sr-1. Default: 0.
-    grackle_data->LWbackground_intensity           = 0;
+    my_grackle_data->LWbackground_intensity           = 0;
     // Flag to enable suppression of Lyman-Werner flux due to Lyman-series absorption
     //    (giving a sawtooth pattern), taken from Haiman & Abel, & Rees (2000). Default: 0.
-    grackle_data->LWbackground_sawtooth_suppression = 0;
+    my_grackle_data->LWbackground_sawtooth_suppression = 0;
 
 
     /* added flags ///////////////////////////////////////////////////////////////////////////////////////// */
-    grackle_data->use_radiative_transfer = 0;
+    my_grackle_data->use_radiative_transfer = 0;
     // For both UV bkgd and RT; options for length scale:
     //     1: Sobolev-like (from WG11)
     //     2: array of lengths
     //     3: local Jeans length
     // Default: 0.
-    grackle_data->H2_self_shielding = 0;
+    my_grackle_data->H2_self_shielding = 0;
     // Flag for self-shielding from UV bkgd. Default: 0.
-    grackle_data->self_shielding_method = 0;
+    my_grackle_data->self_shielding_method = 0;
 
 
     /* fixed flags:: */
     
     // Flag to activate the grackle machinery:
-    grackle_data->use_grackle            = 1;                   // grackle on (duh)
+    my_grackle_data->use_grackle            = 1;                   // grackle on (duh)
     // Path to the data file containing the metal cooling and UV background tables:
-    grackle_data->grackle_data_file      = All.GrackleDataFile; // data file
+    my_grackle_data->grackle_data_file      = All.GrackleDataFile; // data file
     // Flag to include radiative cooling and actually update the thermal energy during the
     // chemistry solver. If off, the chemistry species will still be updated. The most
     // common reason to set this to off is to iterate the chemistry network to an equilibrium state. Default: 1.
-    grackle_data->with_radiative_cooling = 1;                   // cooling on
+    my_grackle_data->with_radiative_cooling = 1;                   // cooling on
     // The ratio of specific heats for an ideal gas. A direct calculation for the molecular component is used if primordial_chemistry > 1. Default: 5/3.
-    grackle_data->Gamma                  = GAMMA;              // our eos set in Config.sh
+    my_grackle_data->Gamma                  = GAMMA;              // our eos set in Config.sh
     // Flag to control which primordial chemistry network is used (set by Config file)
 #ifndef COOL_GRACKLE_CHEMISTRY
-    grackle_data->primordial_chemistry = 0;                     // fully tabulated cooling
+    my_grackle_data->primordial_chemistry = 0;                     // fully tabulated cooling
 #else
-    grackle_data->primordial_chemistry = COOL_GRACKLE_CHEMISTRY;
+    my_grackle_data->primordial_chemistry = COOL_GRACKLE_CHEMISTRY;
 #endif
     
     // Set initial expansion factor (for internal units).
