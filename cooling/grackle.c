@@ -222,7 +222,7 @@ void InitGrackle(void)
     
     // First, set up the units system.
     // These are conversions from code units to cgs.
-    All.GrackleUnits.comoving_coordinates = All.ComovingIntegrationOn; // 1 if cosmological sim, 0 if not
+    All.GrackleUnits.comoving_coordinates = 0; //All.ComovingIntegrationOn; // 1 if cosmological sim, 0 if not
     All.GrackleUnits.density_units        = All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam;
     All.GrackleUnits.length_units         = All.UnitLength_in_cm / All.HubbleParam;
     All.GrackleUnits.time_units           = All.UnitTime_in_s / All.HubbleParam;
