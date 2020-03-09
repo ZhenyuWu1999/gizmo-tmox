@@ -49,7 +49,7 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
 #else
     metal_density = density * 0.02;
 #endif
-    gamma         = GAMMA;
+    gamma         = GAMMA(target);
     
 #if (COOL_GRACKLE_CHEMISTRY >  0) // non-tabular
     gr_float ne_density;
@@ -209,6 +209,15 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
             }
             double nH0_guess, nHp_guess, nHe0_guess, nHep_guess, nHepp_guess;
             convert_u_to_temp(energy, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess); //need to update *ne_guess for tabular!!, this may be wrong
+#ifdef RT_CHEM_PHOTOION
+            if(target >= 0)
+            {
+                SphP[target].HI = nH0_guess; SphP[target].HII = nHp_guess;
+#ifdef RT_CHEM_PHOTOION_HE
+                SphP[target].HeI = nHe0_guess; SphP[target].HeII = nHep_guess; SphP[target].HeIII = nHepp_guess;
+#endif
+            }
+#endif
             returnval = energy;
             break;
         case 1:  //cooling time (table)
@@ -279,7 +288,7 @@ void InitGrackle(void)
     // Second, create a chemistry object for parameters and rate data.
     if (set_default_chemistry_parameters() == 0) {
         fprintf(stderr, "Error in set_default_chemistry_parameters.\n");
-        exit(ENDRUNVAL);
+        endrun(ENDRUNVAL);
     }
     // Third, set parameter values for chemistry & cooling
     
@@ -343,7 +352,7 @@ void InitGrackle(void)
     // common reason to set this to off is to iterate the chemistry network to an equilibrium state. Default: 1.
     grackle_data.with_radiative_cooling = 1;                   // cooling on
     // The ratio of specific heats for an ideal gas. A direct calculation for the molecular component is used if primordial_chemistry > 1. Default: 5/3.
-    grackle_data.Gamma                  = GAMMA;              // our eos set in Config.sh
+    grackle_data.Gamma                  = GAMMA_DEFAULT;       // our eos set in Config.sh
     // Flag to control which primordial chemistry network is used (set by Config file)
 #ifndef COOL_GRACKLE_CHEMISTRY
     grackle_data.primordial_chemistry = 0;                     // fully tabulated cooling
@@ -359,7 +368,7 @@ void InitGrackle(void)
     // Finally, initialize the chemistry object.
     if (initialize_chemistry_data(&All.GrackleUnits, a_value) == 0) {
         fprintf(stderr, "Error in initialize_chemistry_data.\n");
-        exit(ENDRUNVAL);
+        endrun(ENDRUNVAL);
     }
     
     if(ThisTask == 0)

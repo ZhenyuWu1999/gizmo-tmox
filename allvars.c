@@ -15,9 +15,9 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
- * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (new variables,
- * and different naming conventions for some old variables)
+ * Volker Springel. The code has been modified
+ * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (many new variables,
+ * structures, and different naming conventions for some old variables)
  */
 
 #include "allvars.h"
@@ -114,6 +114,12 @@ double TimeBin_BH_Mdot[TIMEBINS];
 double TimeBin_BH_Medd[TIMEBINS];
 #endif
 
+#ifdef RT_CHEM_PHOTOION
+double nu[N_RT_FREQ_BINS];
+double rt_sigma_HI[N_RT_FREQ_BINS];
+double rt_sigma_HeI[N_RT_FREQ_BINS];
+double rt_sigma_HeII[N_RT_FREQ_BINS];
+#endif
 
 
 char DumpFlag = 1;
@@ -130,6 +136,7 @@ char CPU_Symbol[CPU_PARTS] =
 char CPU_SymbolImbalance[CPU_PARTS] =
   { 'a', 't', 'u', 'v', 'b', 'w', 'd', 'r', 'h', 'm', 'n', 'l', 'o', 'p', 's', 'f', 'i', 'g', 'c', 'e', 'x',
   'y', 'z', 'A', 'I', 'W', 'T', 'V', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'
+
 };
 char CPU_String[CPU_STRING_LEN + 1];
 
@@ -139,13 +146,19 @@ int Flag_FullStep;		/*!< Flag used to signal that the current step involves all 
 
 
 int TreeReconstructFlag;
+#ifdef WAKEUP
+int NeedToWakeupParticles;      /*!< Flags used to signal that wakeups need to be processed at the beginning of the next timestep */
+int NeedToWakeupParticles_local;
+#endif
 int GlobFlag;
-
 
 int NumPart;			/*!< number of particles on the LOCAL processor */
 int N_gas;			/*!< number of gas particles on the LOCAL processor  */
 #ifdef SEPARATE_STELLARDOMAINDECOMP
 int N_stars;
+#endif
+#ifdef BH_WIND_SPAWN
+double  MaxUnSpanMassBH;
 #endif
 
 long long Ntype[6];		/*!< total number of particles of each type */
@@ -186,6 +199,10 @@ int NTopnodes, NTopleaves;
 double RndTable[RNDTABLE];
 #endif
 
+#ifdef SUBFIND
+int GrNr;
+int NumPartGroup;
+#endif
 
 
 /* variables for input/output , usually only used on process 0 */
@@ -195,11 +212,14 @@ char ParameterFile[100];	/*!< file name of parameterfile used for starting the s
 
 FILE
 #ifndef IO_REDUCED_MODE
-*FdTimebin,     /*!< file handle for timebin.txt log-file. */
-*FdInfo,        /*!< file handle for info.txt log-file. */
-*FdEnergy,      /*!< file handle for energy.txt log-file. */
-*FdTimings,     /*!< file handle for timings.txt log-file. */
-*FdBalance,     /*!< file handle for balance.txt log-file. */
+*FdTimebin,    /*!< file handle for timebin.txt log-file. */
+*FdInfo,       /*!< file handle for info.txt log-file. */
+*FdEnergy,     /*!< file handle for energy.txt log-file. */
+*FdTimings,    /*!< file handle for timings.txt log-file. */
+*FdBalance,    /*!< file handle for balance.txt log-file. */
+#ifdef RT_CHEM_PHOTOION
+*FdRad,         /*!< file handle for radtransfer.txt log-file. */
+#endif
 #ifdef TURB_DRIVING
 *FdTurb,        /*!< file handle for turb.txt log-file */
 #endif
@@ -207,8 +227,7 @@ FILE
 *FdDE,			/*!< file handle for darkenergy.txt log-file. */
 #endif
 #endif
-*FdCPU;         /*!< file handle for cpu.txt log-file. */
-
+*FdCPU;        /*!< file handle for cpu.txt log-file. */
 
 #ifdef GALSF
 FILE *FdSfr;			/*!< file handle for sfr.txt log-file. */
@@ -217,14 +236,18 @@ FILE *FdSfr;			/*!< file handle for sfr.txt log-file. */
 FILE *FdSneIIHeating;	/*!< file handle for SNIIheating.txt log-file */
 #endif
 
-
 #ifdef BLACK_HOLES
 FILE *FdBlackHoles;		/*!< file handle for blackholes.txt log-file. */
-//#ifndef IO_REDUCED_MODE   DAA-IO: BH_OUTPUT_MOREINFO overrides IO_REDUCED_MODE
+#ifdef BH_OUTPUT_GASSWALLOW
+FILE *FdBhSwallowDetails;
+#endif
 #if !defined(IO_REDUCED_MODE) || defined(BH_OUTPUT_MOREINFO)
 FILE *FdBlackHolesDetails;
 #ifdef BH_OUTPUT_MOREINFO
 FILE *FdBhMergerDetails;
+#ifdef BH_WIND_KICK
+FILE *FdBhWindDetails;
+#endif
 #endif
 #endif
 #endif
@@ -306,12 +329,11 @@ struct info_block *InfoBlock;
  */
 struct io_header header;	/*!< holds header for snapshot files */
 
+
 #ifdef BLACK_HOLES
 int N_active_loc_BHs=0;       /*!< number of active black holes on the LOCAL processor */
-struct blackhole_temp_particle_data *BlackholeTempInfo, *BlackholeDataPasserOut, *BlackholeDataPasserResult;
+struct blackhole_temp_particle_data *BlackholeTempInfo; /*! declare this structure, we'll malloc it below */
 #endif
-
-
 
 /*
  * Variables for Tree
@@ -324,11 +346,15 @@ int NextParticle;
 int NextJ;
 int TimerFlag;
 
-struct NODE *Nodes_base,	/*!< points to the actual memory allocted for the nodes */
+struct NODE *Nodes_base,	/*!< points to the actual memory allocated for the nodes */
 *Nodes;			/*!< this is a pointer used to access the nodes which is shifted such that Nodes[All.MaxPart] gives the first allocated node */
 struct extNODE *Extnodes, *Extnodes_base;
+
+
 int MaxNodes;			/*!< maximum allowed number of internal nodes */
 int Numnodestree;		/*!< number of (internal) nodes in each tree */
+
+
 int *Nextnode;			/*!< gives next node in tree walk  (nodes array) */
 int *Father;			/*!< gives parent node in tree (Prenodes array) */
 
@@ -340,5 +366,8 @@ int maxThreads = 1;
 #endif
 
 
+#if defined(DM_SIDM)
+MyDouble GeoFactorTable[GEOFACTOR_TABLE_LENGTH];
+#endif
 
 

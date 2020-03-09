@@ -51,7 +51,7 @@
 ###########
 #
 # This file was originally part of the GADGET3 code developed by
-#   Volker Springel (volker.springel@h-its.org). The code has been modified
+#   Volker Springel. The code has been modified
 #   slighty by Phil Hopkins (phopkins@caltech.edu) for GIZMO (mostly 
 #   dealing with new files and filename conventions)
 #
@@ -63,11 +63,11 @@ PERL     =  /usr/bin/perl
 RESULT     := $(shell CONFIG=$(CONFIG) PERL=$(PERL) make -f config-makefile)
 CONFIGVARS := $(shell cat GIZMO_config.h)
 
-HG_COMMIT := $(shell hg id 2>/dev/null)
-HG_REPO := $(shell hg path default)
-HG_BRANCH := $(shell hg branch)
+HG_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+HG_REPO := $(shell git config --get remote.origin.url)
+HG_BRANCH := $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)
 BUILDINFO = "Build on $(HOSTNAME) by $(USER) from $(HG_BRANCH):$(HG_COMMIT) at $(HG_REPO)"
-#OPT += -DBUILDINFO='$(BUILDINFO)'
+OPT += -DBUILDINFO='$(BUILDINFO)'
 
 ifeq (FIRE_PHYSICS_DEFAULTS,$(findstring FIRE_PHYSICS_DEFAULTS,$(CONFIGVARS)))  # using 'fire default' instead of all the above
     CONFIGVARS += COOLING COOL_LOW_TEMPERATURES COOL_METAL_LINES_BY_SPECIES
@@ -76,7 +76,6 @@ ifeq (FIRE_PHYSICS_DEFAULTS,$(findstring FIRE_PHYSICS_DEFAULTS,$(CONFIGVARS)))  
     CONFIGVARS += GALSF_FB_FIRE_RT_UVHEATING GALSF_FB_FIRE_RT_LOCALRP GALSF_FB_FIRE_RPROCESS=4
 #    CONFIGVARS += GALSF_SFR_IMF_VARIATION
 endif
-
 
 
 CC       = mpicc        # sets the C-compiler (default)
@@ -103,11 +102,14 @@ endif
 endif
 
 # we only need fftw if PMGRID is turned on
+ifneq (USE_FFTW3, $(findstring USE_FFTW3, $(CONFIGVARS)))
 ifeq (PMGRID, $(findstring PMGRID, $(CONFIGVARS)))
 ifeq (NOTYPEPREFIX_FFTW,$(findstring NOTYPEPREFIX_FFTW,$(CONFIGVARS)))  # fftw installed without type prefix?
   FFTW_LIBNAMES = -lrfftw_mpi -lfftw_mpi -lrfftw -lfftw
 else
 ifeq (DOUBLEPRECISION_FFTW,$(findstring DOUBLEPRECISION_FFTW,$(CONFIGVARS)))  # test for double precision libraries
+  FFTW_LIBNAMES = -ldrfftw_mpi -ldfftw_mpi -ldrfftw -ldfftw
+else
   FFTW_LIBNAMES = -lsrfftw_mpi -lsfftw_mpi -lsrfftw -lsfftw
 endif
 endif
@@ -126,7 +128,26 @@ endif
 else
   FFTW_LIBNAMES = #
 endif
-
+endif
+else # use FFTW3 instead of FFTW2.?
+ifeq (PMGRID, $(findstring PMGRID, $(CONFIGVARS)))
+ifeq (DOUBLEPRECISION_FFTW,$(findstring DOUBLEPRECISION_FFTW,$(CONFIGVARS)))  # test for double precision libraries
+  FFTW_LIBNAMES = -lfftw3_mpi -lfftw3
+else #single precision 
+  FFTW_LIBNAMES = -lfftw3f_mpi -lfftw3f
+endif
+else 
+# or if TURB_DRIVING_SPECTRUMGRID is activated
+ifeq (TURB_DRIVING_SPECTRUMGRID, $(findstring TURB_DRIVING_SPECTRUMGRID, $(CONFIGVARS)))
+ifeq (DOUBLEPRECISION_FFTW,$(findstring DOUBLEPRECISION_FFTW,$(CONFIGVARS)))  # test for double precision libraries
+  FFTW_LIBNAMES = -lfftw3_mpi -lfftw3
+else #single precision  
+  FFTW_LIBNAMES = -lfftw3f_mpi -lfftw3f
+endif
+else 
+  FFTW_LIBNAMES = #
+endif
+endif
 endif
 
 
@@ -145,25 +166,6 @@ endif
 FINCL =
 
 
-#------------------------------- IfA Cluster cuillin ------------------------------
-ifeq ($(SYSTYPE),"cuillin")
-CC       =  mpicc
-CXX      =  mpiCC
-FC       =  mpif90 #-nofor_main
-OPTIMIZE = -O3
-MPICHLIB =
-GMP_INCL =
-GMP_LIBS =
-GSL_INCL =
-GSL_LIBS =
-FFTW_INCL=
-FFTW_LIBS=
-HDF5INCL = -I$(HDF5_HOME)/include -DH5_USE_16_API
-HDF5LIB  = -L$(HDF5_HOME)/lib -lhdf5 -lz
-endif
-
-## module purge
-## module load intel/2019 openmpi/3.1.2/gcc/7.3.0 hdf5/1.10.4/gcc/7
 
 
 #----------------------------------------------------------------------------------------------
@@ -199,11 +201,14 @@ OPT     += -DUSE_MPI_IN_PLACE
 endif
 
 
+
 ifeq ($(SYSTYPE),"Stampede2")
 CC       =  mpicc
 CXX      =  mpic++
 FC       =  mpif90 -nofor_main
-OPTIMIZE = -O3 -xMIC-AVX512 -ipo -funroll-loops -no-prec-div -fp-model fast=2  # speed
+OPTIMIZE = -O3 $(TACC_VEC_FLAGS) -ipo -funroll-loops -no-prec-div -fp-model fast=2
+## above is preferred, $(TACC_VEC_FLAGS) automatically incorporates the TACC preferred flags for both KNL or SKX nodes
+#OPTIMIZE = -O3 -xMIC-AVX512 -ipo -funroll-loops -no-prec-div -fp-model fast=2  # (deprecated, -xMIC-AVX512 is specific to the KNL nodes)
 OPTIMIZE += -g -Wall # compiler warnings
 #OPTIMIZE += -parallel -openmp  # openmp (comment out this line if OPENMP not used)
 ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
@@ -218,13 +223,18 @@ GSL_INCL = -I$(TACC_GSL_INC)
 GSL_LIBS = -L$(TACC_GSL_LIB)
 FFTW_INCL= -I$(TACC_FFTW2_INC)
 FFTW_LIBS= -L$(TACC_FFTW2_LIB)
+ifeq (USE_FFTW3, $(findstring USE_FFTW3, $(CONFIGVARS)))
+FFTW_INCL= -I$(TACC_FFTW3_INC)
+FFTW_LIBS= -L$(TACC_FFTW3_LIB)
+endif
 HDF5INCL = -I$(TACC_HDF5_INC) -DH5_USE_16_API
 HDF5LIB  = -L$(TACC_HDF5_LIB) -lhdf5 -lz
 MPICHLIB =
 OPT     += -DUSE_MPI_IN_PLACE
 ##
 ## module load TACC intel impi hdf5 gsl fftw2
-## note the KNL system has a large number of slow cores, so some changes to 'usual' compilation parameters are advised:
+##  - note you cann choose to use FFTW3 now instead of FFTW2, but you will need to load that module and change the compiler link appropriately
+## note is you are using the KNL system it has a large number of slow cores, so some changes to 'usual' compilation parameters are advised:
 ##  - recommend running with ~16 mpi tasks/node. higher [32 or 64] usually involves a performance hit unless the problem is more scale-able;
 ##     use the remaining nodes in OPENMP. Do not use >64 MPI tasks/node [need ~4 cores free for management] and do not use >2 threads/core
 ##     [should never have >128 threads/node] -- the claimed 4 hardware threads/core includes non-FP threads which will severely slow performance.
@@ -235,6 +245,80 @@ OPT     += -DUSE_MPI_IN_PLACE
 ##  - run job with "tacc_affinity" on.
 ##
 endif
+
+
+
+
+ifeq ($(SYSTYPE),"Frontera")
+CC       =  mpicc
+CXX      =  mpic++
+FC       =  mpif90 -nofor_main
+OPTIMIZE = -O2 -xCORE-AVX2
+#OPTIMIZE = -O3 $(TACC_VEC_FLAGS) -ipo -funroll-loops -no-prec-div -fp-model fast=2
+#OPTIMIZE = -O3 -xCORE-AVX512 -ipo -funroll-loops -no-prec-div -fp-model fast=2
+## above is preferred, $(TACC_VEC_FLAGS) automatically incorporates the TACC preferred flags for both KNL or SKX nodes, but gives tiny performance hit
+ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
+OPTIMIZE += -qopenmp
+endif
+GMP_INCL = #
+GMP_LIBS = #
+MKL_INCL = -I$(TACC_MKL_INC)
+MKL_LIBS = -L$(TACC_MKL_LIB) -mkl=sequential
+GSL_INCL = -I$(TACC_GSL_INC)
+GSL_LIBS = -L$(TACC_GSL_LIB)
+FFTW_INCL= -I$(TACC_FFTW2_INC)
+FFTW_LIBS= -L$(TACC_FFTW2_LIB)
+ifeq (USE_FFTW3, $(findstring USE_FFTW3, $(CONFIGVARS)))
+FFTW_INCL= -I$(TACC_FFTW3_INC)
+FFTW_LIBS= -L$(TACC_FFTW3_LIB)
+endif
+HDF5INCL = -I$(TACC_HDF5_INC) -DH5_USE_16_API
+HDF5LIB  = -L$(TACC_HDF5_LIB) -lhdf5 -lz
+MPICHLIB =
+OPT     += -DUSE_MPI_IN_PLACE -DNO_ISEND_IRECV_IN_DOMAIN
+##
+# UPDATE (9/19): Intel/19.0.5 is now working, and Intel/18 is actually sometimes running slower now because of some of the changes made to the impi installation.
+#          Depending on when your code was compiled and exactly which flags you used, you may notice a performance drop with intel/18, and should switch to 19.
+#          For intel/19: module load intel/19 impi hdf5 fftw3 gsl
+#
+# Previous: presently must use intel/18.x versions. 19.x versions compile and work, but lots of problems (+slower), esp. for high Ntasks or OpenMP
+#  e.g.: module load intel/18.0.5 impi hdf5 fftw3 gsl
+#  until recently, GSL module did -not- support intel/18.x, so needed to build it yourself (see update below). example instructions below:
+#    -- 1. get newest GSL: ftp://ftp.gnu.org/gnu/gsl/gsl-latest.tar.gz
+#       2. unpack, 3. then in folder run: "./configure --prefix=$HOME/gsl-2.5 CC=icc" followed by 4. "make" and 5. "make all"
+#           (here I'm setting "$HOME/gsl-2.5" as the local install directory, you set yours appropriately)
+#       6. in your .bashrc file, add "export HOME_GSL_DIR=$HOME/gsl-2.5" and
+#           "export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$HOME_GSL_DIR:$HOME_GSL_DIR/.libs:$HOME_GSL_DIR/cblas/.libs"
+#           (obviously if you use a different parent install directory, change the directory name here accordingly).
+#       7. when you submit jobs, make sure you include a "source $HOME/.bashrc" in your run script or the export flags above, to link the libraries. I was using
+#			GSL_INCL = -I$(HOME_GSL_DIR)
+#			GSL_LIBS = -L$(HOME_GSL_DIR)/.libs -L$(HOME_GSL_DIR)/cblas/.libs
+# [update: GSL module is now installed for intel/18.0.5, so you can simply load the module. but I'll keep the install instructions above, they can be useful]
+#
+# As usual include "umask 022" and "ulimit -s unlimited" in your .bashrc file to save headaches later
+# fftw2/3 work equally well. usual intuition re: multipledomains, pmgrid, treedomainfreq, etc, apply.
+# The different code optimizations above make very tiny differences. for stability I am for now using -O2 -xCORE-AVX2, nothing 'fancy' but this doesn't cost us
+# Run scripts are simple SBATCH, like on Stampede and many other machines. Examples of several appear in this file. Example run script:
+#                    #!/bin/bash
+#                    #SBATCH -J (NAME) -p normal -N (NUMBER_OF_NODES) --ntasks-per-node (56/OPENMP_NUMBER) -t (RUNTIME_REQUEST) -A (ACCOUNT_NAME_TO_CHARGE)
+#                    export OMP_NUM_THREADS=(OPENMP_NUMBER)
+#                    source $HOME/.bashrc
+#                    ibrun ./GIZMO ./params.txt (GIZMO_STARTUP_FLAG) 1>gizmo.out 2>gizmo.err
+#     where quantities in (X) are the things you want to set.
+# With these options, hybrid MPI+OpenMP works well. Because of the node configuration, optimal hybrid performance will typically use either
+#   OPENMP=4 (ntasks-per-node=14) or OPENMP=7 (ntasks-per-node=8). Small jobs (<200 cores) might be better with smaller/no OPENMP, very large jobs higher,
+#   (OPENMP can be any integer, ntasks-per-node must be even or severe performance hits apply).
+#   Intel/19 now functional seems to favor slightly lower OPENMP number, shifting to perhaps OPENMP=2 (ntasks-per-node=28) for small jobs, =4 for medium, =7 for very large
+#
+# Note that the Frontera setup is NOT built for hyperthreading, even though the CLX nodes are supposed to support it. If you ask for 112 threads/node (insteady of 56),
+#   the code will actually work, but very slowly. Stick to 56 for now.
+#
+# [old: There are still odd memory issues. The machine should have 3.3gb/core available after OS, etc, but in practice we need to allocate less than this. MPI errors
+#   have also been appearing in large runs (for almost all users) related to memory. Be careful for now, and communicate to TACC support staff re: memory issues.]
+#   I am using ~3gb/core for low task numbers, lower still for higher task numbers. 
+##
+endif
+
 
 
 
@@ -404,6 +488,7 @@ endif
 #-----------------------------------------------------------------------------
 
 
+
 #----------------------------------------------------------------------------------------------
 ifeq ($(SYSTYPE),"SciNet")
 CC       =  mpicc     # sets the C-compiler
@@ -539,6 +624,7 @@ endif
 
 
 
+
 #----------------------------------------------------------------------------------------------
 ifeq ($(SYSTYPE),"Darter")
 CC       =  cc
@@ -575,8 +661,12 @@ CXX      =  mpic++
 FC       =  $(CC)
 OPTIMIZE = -O2 -xhost -ipo -funroll-loops -no-prec-div -fp-model fast=2
 ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
-OPTIMIZE += -parallel -openmp  # openmp required compiler flags
+OPTIMIZE += -parallel -openmp # openmp required compiler flags 
 endif
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS)))
+CHIMESINCL = -I/home/ajr882/sundials/include  
+CHIMESLIBS = -L/home/ajr882/sundials/lib -lsundials_cvode -lsundials_kinsol -lsundials_nvecserial 
+endif 
 GMP_INCL = #
 GMP_LIBS = #
 MKL_INCL = -I$(MKLROOT)/include
@@ -587,12 +677,46 @@ FFTW_INCL= -I/projects/b1026/pascal/software/fftw/2.1.5-mvp/include
 FFTW_LIBS= -L/projects/b1026/pascal/software/fftw/2.1.5-mvp/lib
 HDF5INCL = -I/projects/b1026/pascal/software/hdf5/1.8.12/include -DH5_USE_16_API
 HDF5LIB  = -L/projects/b1026/pascal/software/hdf5/1.8.12/lib -lhdf5 -lz
-MPICHLIB = -lmpich
+MPICHLIB = -lmpich 
 OPT     += -DUSE_MPI_IN_PLACE
 #### modules to load:
 #module load mpi/mvapich2-intel2013.2
 #module use /projects/b1026/pascal/software/modules
 #module load hdf5/1.8.12.1 gsl/1.16 fftw/2.1.5-mvp
+endif
+
+
+#----------------------------------------------------------------------------------------------
+ifeq ($(SYSTYPE),"Quest-intel")
+CC       =  mpicc
+CXX      =  mpic++
+FC       =  $(CC)
+OPTIMIZE = -O2 -xhost -ipo -funroll-loops -no-prec-div -fp-model fast=2
+ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
+OPTIMIZE += -parallel -openmp -mt_mpi 
+endif
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS)))
+CHIMESINCL = -I/home/ajr882/sundials/include  
+CHIMESLIBS = -L/home/ajr882/sundials/lib -lsundials_cvode -lsundials_kinsol -lsundials_nvecserial 
+endif 
+GMP_INCL = #
+GMP_LIBS = #
+MKL_INCL = -I$(MKLROOT)/include
+MKL_LIBS = -L$(MKLROOT)/lib/intel64 -lm -lmkl_core -lmkl_sequential -lmkl_scalapack_lp64 -lmkl_intel_lp64 -lmkl_blacs_intelmpi_lp64
+GSL_INCL = 
+GSL_LIBS = 
+FFTW_INCL= -I/home/ajr882/libraries/fftw-2.1.5_install/include 
+FFTW_LIBS= -L/home/ajr882/libraries/fftw-2.1.5_install/lib 
+HDF5INCL = -DH5_USE_16_API 
+HDF5LIB  = -lhdf5 -lz
+MPICHLIB = 
+OPT     += -DUSE_MPI_IN_PLACE
+#### modules to load:
+#module load intel/2013.2
+#module load mpi/intel-mpi-4.1.0
+#module load hdf5/1.8.12-serial
+#module load gsl/1.16-intel
+#module load fftw/2.1.5-intel
 endif
 
 
@@ -698,6 +822,7 @@ endif
 ##
 
 
+#------------------------------------------------------------------------------
 #----------------------------------------------------------------------------------------------
 ifeq ($(SYSTYPE),"Mira")
 ifeq (OPENMP,$(findstring OPENMP,$(CONFIGVARS)))
@@ -757,7 +882,6 @@ endif
 
 
 
-
 #----------------------------------------------------------------------------------------------
 ifeq (Pleiades,$(findstring Pleiades,$(SYSTYPE)))
 CC       =  icc -lmpi
@@ -781,7 +905,7 @@ GSL_LIBS = -L$(MATHLIBS)/lib
 FFTW_INCL= -I$(FFTW2_HOME)/include
 FFTW_LIBS= -L$(FFTW2_HOME)/lib
 HDF5INCL = -DH5_USE_16_API
-HDF5LIB  = -lhdf5 -lz -L/nasa/szip/2.1/lib -lsz
+HDF5LIB  = -lhdf5 -lz -L/nasa/szip/2.1.1/lib -lsz
 MPICHLIB =
 OPT     += -DUSE_MPI_IN_PLACE
 endif
@@ -1002,6 +1126,7 @@ OBJS	+= $(GRAVITY_OBJS) $(HYDRO_OBJS) $(SYSTEM_OBJS)
 OBJS	+= $(L3_OBJS)
 
 INCL    += allvars.h proto.h gravity/forcetree.h domain.h system/myqsort.h kernel.h eos/eos.h Makefile \
+	   gravity/myfftw3.h
 
 
 ifeq (GALSF_SUBGRID_WINDS,$(findstring GALSF_SUBGRID_WINDS,$(CONFIGVARS)))
@@ -1010,6 +1135,10 @@ endif
 
 ifeq (GRAIN_FLUID,$(findstring GRAIN_FLUID,$(CONFIGVARS)))
 OBJS    += solids/grain_physics.o
+else
+ifeq (PIC_MHD,$(findstring PIC_MHD,$(CONFIGVARS)))
+OBJS    += solids/grain_physics.o
+endif
 endif
 
 ifeq (GALSF,$(findstring GALSF,$(CONFIGVARS)))
@@ -1051,16 +1180,10 @@ endif
 
 
 ifeq (SINGLE_STAR,$(findstring SINGLE_STAR,$(CONFIGVARS)))
-OBJS	+= radiation/rt_utilities.o radiation/rt_CGmethod.o radiation/rt_source_injection.o radiation/rt_chem.o radiation/rt_cooling.o
 OBJS    += galaxy_sf/sfr_eff.o galaxy_sf/stellar_evolution.o galaxy_sf/mechanical_fb.o galaxy_sf/radfb_local.o
 OBJS    += galaxy_sf/blackholes/blackhole.o galaxy_sf/blackholes/blackhole_util.o galaxy_sf/blackholes/blackhole_environment.o galaxy_sf/blackholes/blackhole_feed.o galaxy_sf/blackholes/blackhole_swallow_and_kick.o
+OBJS    += gravity/binary.o
 INCL    += galaxy_sf/blackholes/blackhole.h
-endif
-
-
-
-ifeq (SCF_POTENTIAL,$(findstring SCF_POTENTIAL,$(CONFIGVARS)))
-OBJS    += modules/potentials/scf.o modules/potentials/scf_util.o
 endif
 
 ifeq (FOF,$(findstring FOF,$(CONFIGVARS)))
@@ -1081,13 +1204,16 @@ ifeq (COOL_GRACKLE,$(findstring COOL_GRACKLE,$(CONFIGVARS)))
 OBJS    += cooling/grackle.o
 endif
 
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS)))
+OBJS    += cooling/chimes/chimes.o cooling/chimes/cooling.o cooling/chimes/init_chimes.o cooling/chimes/init_chimes_parallel.o cooling/chimes/interpol.o cooling/chimes/optimise.o cooling/chimes/rate_coefficients.o cooling/chimes/rate_equations.o cooling/chimes/set_rates.o 
+endif
+
 ifeq (EOS_HELMHOLTZ,$(findstring EOS_HELMHOLTZ,$(CONFIGVARS)))
 OBJS    += eos/eos_interface.o
 INCL    += eos/helmholtz/helm_wrap.h
 FOBJS   += eos/helmholtz/helm_impl.o eos/helmholtz/helm_wrap.o
 FINCL   += eos/helmholtz/helm_const.dek eos/helmholtz/helm_implno.dek eos/helmholtz/helm_table_storage.dek eos/helmholtz/helm_vector_eos.dek
 endif
-
 
 ifeq (IMPOSE_PINNING,$(findstring IMPOSE_PINNING,$(CONFIGVARS)))
 OBJS	+= system/pinning.o
@@ -1102,14 +1228,31 @@ OBJS	+= radiation/rt_utilities.o radiation/rt_CGmethod.o radiation/rt_source_inj
 endif
 
 ifeq (SUBFIND,$(findstring SUBFIND,$(CONFIGVARS)))
-OBJS	+= subfind/subfind.o subfind/subfind_vars.o subfind/subfind_collective.o subfind/subfind_serial.o subfind/subfind_so.o subfind/subfind_cont.o \
-	subfind/subfind_distribute.o subfind/subfind_findlinkngb.o subfind/subfind_nearesttwo.o subfind/subfind_loctree.o subfind/subfind_alternative_collective.o subfind/subfind_reshuffle.o \
-	subfind/subfind_potential.o subfind/subfind_density.o
-INCL	+= subfind/subfind.h
+OBJS	+=  structure/subfind/subfind.o \
+			structure/subfind/subfind_vars.o \
+			structure/subfind/subfind_collective.o \
+			structure/subfind/subfind_serial.o \
+			structure/subfind/subfind_so.o \
+			structure/subfind/subfind_cont.o \
+			structure/subfind/subfind_distribute.o \
+			structure/subfind/subfind_findlinkngb.o \
+			structure/subfind/subfind_nearesttwo.o \
+			structure/subfind/subfind_loctree.o \
+			structure/subfind/subfind_potential.o \
+			structure/subfind/subfind_density.o
+INCL	+= structure/subfind/subfind.h
+endif
+
+ifeq (TURB_DIFF_DYNAMIC,$(findstring TURB_DIFF_DYNAMIC,$(CONFIGVARS)))
+OBJS += turb/dynamic_diffusion.o turb/dynamic_diffusion_velocities.o
 endif
 
 ifeq (DM_SIDM,$(findstring DM_SIDM,$(CONFIGVARS)))
 OBJS    +=  sidm/sidm_core.o 
+endif
+
+ifeq (GRAIN_COLLISIONS,$(findstring GRAIN_COLLISIONS,$(CONFIGVARS)))
+OBJS    +=  sidm/sidm_core.o
 endif
 
 ifeq (NUCLEAR_NETWORK,$(findstring NUCLEAR_NETWORK,$(CONFIGVARS)))
@@ -1123,6 +1266,10 @@ endif
 
 CFLAGS = $(OPTIONS) $(GSL_INCL) $(FFTW_INCL) $(HDF5INCL) $(GMP_INCL) $(GRACKLEINCL)
 
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS))) 
+CFLAGS += $(CHIMESINCL) 
+endif 
+
 ifeq (VIP,$(findstring VIP,$(CONFIGVARS)))
 FFLAGS = $(FOPTIONS)
 else
@@ -1130,16 +1277,13 @@ FFLAGS = $(OPTIONS)
 endif
 
 
-ifeq (ALTERNATIVE_PSORT,$(findstring ALTERNATIVE_PSORT,$(CONFIGVARS)))
-OBJS  += fof_alt_psort.o modules/psort-1.0/error_handling.o
-CXXFLAGS = $(CFLAGS)
-FC    = $(CXX)
-endif
+FFTW = $(FFTW_LIBS)  $(FFTW_LIBNAMES)
 
-FFTW = $(FFTW_LIBS)  $(FFTW_LIBNAMES) 
+LIBS   = $(HDF5LIB) -g $(MPICHLIB) $(GSL_LIBS) -lgsl -lgslcblas $(FFTW) -lm $(GRACKLELIBS)
 
-
-LIBS   = -lm $(HDF5LIB) -g $(MPICHLIB) $(GSL_LIBS) -lgsl -lgslcblas $(FFTW) $(GRACKLELIBS)
+ifeq (CHIMES,$(findstring CHIMES,$(CONFIGVARS))) 
+LIBS += $(CHIMESLIBS) 
+endif 
 
 ifeq (PTHREADS_NUM_THREADS,$(findstring PTHREADS_NUM_THREADS,$(CONFIGVARS))) 
 LIBS   +=  -lpthread

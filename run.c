@@ -15,7 +15,7 @@
  */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part (adding/removing calls, re-ordering some routines, and 
  * adding hooks to new elements such as particle splitting, as necessary)
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
@@ -40,7 +40,7 @@ void run(void)
         set_non_standard_physics_for_current_time();
         
         compute_grav_accelerations();	/* compute gravitational accelerations for synchronous particles */
-        
+
         compute_hydro_densities_and_forces();	/* densities, gradients, & hydro-accels for synchronous particles */
         
         calculate_non_standard_physics();	/* source terms are here treated in a strang-split fashion */
@@ -64,9 +64,11 @@ void run(void)
             
             break;
         }
-        
+	
         find_timesteps();		/* find-timesteps */
-        
+#if defined(SINGLE_STAR_SINK_DYNAMICS) || defined(BH_WIND_SPAWN)
+        int TreeReconstructFlag_local = TreeReconstructFlag;
+#endif	 
         do_first_halfstep_kick();	/* half-step kick at beginning of timestep for synchronous particles */
         
         find_next_sync_point_and_drift();	/* find next synchronization point and drift particles to this time.
@@ -77,21 +79,27 @@ void run(void)
         output_log_messages();	/* write some info to log-files */
         
         set_non_standard_physics_for_current_time();	/* update auxiliary physics for current time */
-        
-        
+
+#if defined(SINGLE_STAR_SINK_DYNAMICS) || defined(BH_WIND_SPAWN)
+        MPI_Allreduce(&TreeReconstructFlag_local, &TreeReconstructFlag, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD); // if one process reconstructs the tree then everbody has to
+#endif
         if(GlobNumForceUpdate > All.TreeDomainUpdateFrequency * All.TotNumPart)	/* check whether we have a big step */
         {
-            domain_Decomposition(0, 0, 1);	/* do domain decomposition if step is big enough, and set new list of active particles  */
+            domain_Decomposition(0, 0, 1);      /* do domain decomposition if step is big enough, and set new list of active particles  */
         }
+#if defined(SINGLE_STAR_SINK_DYNAMICS)
+        else if(All.NumForcesSinceLastDomainDecomp > All.TreeDomainUpdateFrequency * All.TotNumPart || TreeReconstructFlag) {domain_Decomposition(0, 0, 1);}
+#elif defined(BH_WIND_SPAWN)
+        else if(TreeReconstructFlag) {domain_Decomposition(0, 0, 1);}
+#endif
         else
         {
             force_update_tree();	/* update tree dynamically with kicks of last step so that it can be reused */
-            
             make_list_of_active_particles();	/* now we can set the new chain list of active particles */
         }
         
         compute_grav_accelerations();	/* compute gravitational accelerations for synchronous particles */
-
+	
 #ifdef GALSF_SUBGRID_WINDS
 #if (GALSF_SUBGRID_WIND_SCALING==2)
         // Need to figure out how frequently we calculate this; below is pretty rough //
@@ -117,14 +125,13 @@ void run(void)
         compute_hydro_densities_and_forces();	/* densities, gradients, & hydro-accels for synchronous particles */
         
         do_second_halfstep_kick();	/* this does the half-step kick at the end of the timestep */
-        
+
         calculate_non_standard_physics();	/* source terms are here treated in a strang-split fashion */
-        
+
+
+	
         /* Check whether we need to interrupt the run */
         int stopflag = 0;
-#ifdef IO_REDUCED_MODE
-        if(All.HighestActiveTimeBin == All.HighestOccupiedTimeBin)
-#endif
         if(ThisTask == 0)
         {
             FILE *fd;
@@ -189,7 +196,6 @@ void run(void)
         set_random_numbers();	/* draw a new list of random numbers */
         
         report_memory_usage(&HighMark_run, "RUN");
-        
     }
     
 }
@@ -198,12 +204,12 @@ void run(void)
 
 void set_non_standard_physics_for_current_time(void)
 {
-#ifdef COOLING
+#if defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
     /* set UV background for the current time */
     IonizeParams();
 #endif
     
-#ifdef COOL_METAL_LINES_BY_SPECIES
+#if defined(COOL_METAL_LINES_BY_SPECIES) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
     /* load the metal-line cooling tables appropriate for the UV background */
     if(All.ComovingIntegrationOn) LoadMultiSpeciesTables();
 #endif
@@ -224,9 +230,6 @@ void calculate_non_standard_physics(void)
 #endif
     
 #if defined(TURB_DRIVING)
-#ifdef EOS_ENFORCE_ADIABAT
-    reset_turb_temp();
-#endif
 #if defined(TURB_DRIVING_SPECTRUMGRID)
     if(All.Time >= All.TimeNextTurbSpectrum)
     {
@@ -237,6 +240,42 @@ void calculate_non_standard_physics(void)
 #endif
     
     
+#ifdef RADTRANSFER
+    
+#if defined(RT_SOURCE_INJECTION)
+#if !defined(GALSF)
+    if(Flag_FullStep) 
+#endif
+    {
+        rt_source_injection(); /* source injection into neighbor gas particles (only on full timesteps) */
+    }
+#endif
+    
+#if defined(RT_DIFFUSION_CG)
+    /* use the CG method to solve the RT diffusion equation implicitly for all particles */
+    if(Flag_FullStep) /* only do it for full timesteps */
+    {
+        PRINT_STATUS("start CG iteration for radiative transfer (diffusion equation)...");
+        All.Radiation_Ti_endstep = All.Ti_Current;
+        double timeeach = 0, timeall = 0, tstart = 0, tend = 0;
+        tstart = my_second();
+        rt_diffusion_cg_solve();
+        tend = my_second();
+        timeeach = timediff(tstart, tend);
+        MPI_Allreduce(&timeeach, &timeall, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        All.Radiation_Ti_begstep = All.Radiation_Ti_endstep;
+    }
+#endif
+
+#if defined(RT_CHEM_PHOTOION) && (!defined(COOLING) || defined(RT_COOLING_PHOTOHEATING_OLDFORMAT))
+    /* chemistry updated at sub-stepping as well */
+    rt_update_chemistry();
+#ifndef IO_REDUCED_MODE
+    if(Flag_FullStep) {rt_write_chemistry_stats();}
+#endif
+#endif
+    
+#endif
     
     
 #ifdef BLACK_HOLES
@@ -259,6 +298,17 @@ void calculate_non_standard_physics(void)
             All.TimeNextOnTheFlyFoF += All.TimeBetOnTheFlyFoF;
     }
 #endif // ifdef FOF
+#ifdef BH_WIND_SPAWN
+    double MaxUnSpanMassBH_global;
+    MPI_Allreduce(&MaxUnSpanMassBH, &MaxUnSpanMassBH_global, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+    if(MaxUnSpanMassBH_global > (BH_WIND_SPAWN)*All.BAL_wind_particle_mass)
+    {
+        spawn_bh_wind_feedback();
+        rearrange_particle_sequence();
+        force_treebuild(NumPart, NULL);
+        MaxUnSpanMassBH=MaxUnSpanMassBH_global=0.;
+    }
+#endif
 #endif // ifdef BLACK_HOLES or GALSF_SUBGRID_WINDS
     
     
@@ -284,10 +334,7 @@ void compute_statistics(void)
         compute_potential();
 #endif
 #endif
-#ifndef IO_REDUCED_MODE
         energy_statistics();	/* compute and output energy statistics */
-#endif
-        
         All.TimeLastStatistics += All.TimeBetStatistics;
     }
 }
@@ -345,7 +392,7 @@ void find_next_sync_point_and_drift(void)
 	}
     }
 
-  MPI_Allreduce(&ti_next_kick, &ti_next_kick_global, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+  MPI_Allreduce(&ti_next_kick, &ti_next_kick_global, 1, MPI_TYPE_TIME, MPI_MIN, MPI_COMM_WORLD);
 
   while(ti_next_kick_global >= All.Ti_nextoutput && All.Ti_nextoutput >= 0)
     {
@@ -373,12 +420,7 @@ void find_next_sync_point_and_drift(void)
 #endif
 #endif
 
-
-#ifndef IO_REDUCED_MODE
-      mpi_printf("\n\n\nI found the last snapshot call...\n\n\n");
-#endif
         savepositions(All.SnapshotFileCount++);	/* write snapshot file */
-
       All.Ti_nextoutput = find_next_outputtime(All.Ti_nextoutput + 1);
     }
 
@@ -419,6 +461,7 @@ void find_next_sync_point_and_drift(void)
     }
 
   sumup_large_ints(1, &NumForceUpdate, &GlobNumForceUpdate);
+  All.NumForcesSinceLastDomainDecomp += GlobNumForceUpdate;
   MPI_Allreduce(&highest_active_bin, &All.HighestActiveTimeBin, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
   MPI_Allreduce(&highest_occupied_bin, &All.HighestOccupiedTimeBin, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
 
@@ -614,7 +657,7 @@ integertime find_next_outputtime(integertime ti_curr)
 	next = All.TimeBegin + ti_next * All.Timebase_interval;
 
       if(ThisTask == 0)
-	printf("\nSetting next time for snapshot file to Time_next= %g  (DumpFlag=%d)\n\n", next, DumpFlag);
+	printf("\nSetting next time for snapshot file to Time_next= %g  (DumpFlag=%d)\n", next, DumpFlag);
 
     }
 
@@ -643,67 +686,52 @@ void output_log_messages(void)
   sumup_large_ints(TIMEBINS, TimeBinCount, tot_count);
   sumup_large_ints(TIMEBINS, TimeBinCountSph, tot_count_sph);
 
+#if defined(IO_SUPPRESS_TIMEBIN_STDOUT)
+    if((ThisTask == 0) && (All.HighestActiveTimeBin>=(TIMEBINS-IO_SUPPRESS_TIMEBIN_STDOUT)))
+#else
     if(ThisTask == 0)
-    {
+#endif
+    {       
         if(All.ComovingIntegrationOn)
         {
             z = 1.0 / (All.Time) - 1;
 #ifndef IO_REDUCED_MODE
-            fprintf(FdInfo, "\nSync-Point %d, Time: %g, Redshift: %g, Nf = %d%09d, Systemstep: %g, Dloga: %g\n",
-                    All.NumCurrentTiStep, All.Time, z,
-                    (int) (GlobNumForceUpdate / 1000000000), (int) (GlobNumForceUpdate % 1000000000),
-                    All.TimeStep, log(All.Time) - log(All.Time - All.TimeStep));
+            fprintf(FdInfo, "\nSync-Point %lld, Time: %g, Redshift: %g, Nf = %d%09d, Systemstep: %g, Dloga: %g\n",
+                    (long long) All.NumCurrentTiStep, All.Time, z, (int) (GlobNumForceUpdate / 1000000000), (int) (GlobNumForceUpdate % 1000000000), All.TimeStep, log(All.Time) - log(All.Time - All.TimeStep));
             fflush(FdInfo);
-            fprintf(FdTimebin, "\nSync-Point %d, Time: %g, Redshift: %g, Systemstep: %g, Dloga: %g\n",
-                    All.NumCurrentTiStep, All.Time, z, All.TimeStep,
-                    log(All.Time) - log(All.Time - All.TimeStep));
+            fprintf(FdTimebin, "\nSync-Point %lld, Time: %g, Redshift: %g, Systemstep: %g, Dloga: %g\n", (long long) All.NumCurrentTiStep, All.Time, z, All.TimeStep, log(All.Time) - log(All.Time - All.TimeStep));
 #endif
-            printf("\nSync-Point %d, Time: %g, Redshift: %g, Systemstep: %g, Dloga: %g\n", All.NumCurrentTiStep,
-                   All.Time, z, All.TimeStep, log(All.Time) - log(All.Time - All.TimeStep));
+            printf("\nSync-Point %lld, Time: %g, Redshift: %g, Systemstep: %g, Dloga: %g\n", (long long) All.NumCurrentTiStep, All.Time, z, All.TimeStep, log(All.Time) - log(All.Time - All.TimeStep));
         }
         else
         {
 #ifndef IO_REDUCED_MODE
-            fprintf(FdInfo, "\nSync-Point %d, Time: %g, Nf = %d%09d, Systemstep: %g\n", All.NumCurrentTiStep,
-                    All.Time, (int) (GlobNumForceUpdate / 1000000000), (int) (GlobNumForceUpdate % 1000000000),
-                    All.TimeStep);
+            fprintf(FdInfo, "\nSync-Point %lld, Time: %g, Nf = %d%09d, Systemstep: %g\n", (long long) All.NumCurrentTiStep,
+                    All.Time, (int) (GlobNumForceUpdate / 1000000000), (int) (GlobNumForceUpdate % 1000000000), All.TimeStep);
             fflush(FdInfo);
-            fprintf(FdTimebin, "\nSync-Point %d, Time: %g, Systemstep: %g\n", All.NumCurrentTiStep, All.Time,
-                    All.TimeStep);
+            fprintf(FdTimebin, "\nSync-Point %lld, Time: %g, Systemstep: %g\n", (long long) All.NumCurrentTiStep, All.Time, All.TimeStep);
 #endif
-            printf("\nSync-Point %d, Time: %g, Systemstep: %g\n", All.NumCurrentTiStep, All.Time, All.TimeStep);
+            printf("\nSync-Point %lld, Time: %g, Systemstep: %g\n", (long long) All.NumCurrentTiStep, All.Time, All.TimeStep);
         }
 
-        for(i = 1, tot_cumulative[0] = tot_count[0]; i < TIMEBINS; i++)
-            tot_cumulative[i] = tot_count[i] + tot_cumulative[i - 1];
+        for(i = 1, tot_cumulative[0] = tot_count[0]; i < TIMEBINS; i++) {tot_cumulative[i] = tot_count[i] + tot_cumulative[i - 1];}
 
 
       for(i = 0; i < TIMEBINS; i++)
 	{
 	  for(j = 0, sum = 0; j < All.CPU_TimeBinCountMeasurements[i]; j++)
 	    sum += All.CPU_TimeBinMeasurements[i][j];
-	  if(All.CPU_TimeBinCountMeasurements[i])
-	    avg_CPU_TimeBin[i] = sum / All.CPU_TimeBinCountMeasurements[i];
-	  else
-	    avg_CPU_TimeBin[i] = 0;
+	  if(All.CPU_TimeBinCountMeasurements[i]) {avg_CPU_TimeBin[i] = sum / All.CPU_TimeBinCountMeasurements[i];} else {avg_CPU_TimeBin[i] = 0;}
 	}
 
       for(i = All.HighestOccupiedTimeBin, weight = 1, sum = 0; i >= 0 && tot_count[i] > 0; i--, weight *= 2)
 	{
-	  if(weight > 1)
-	    corr_weight = weight / 2;
-	  else
-	    corr_weight = weight;
-
+	  if(weight > 1) {corr_weight = weight / 2;} else {corr_weight = weight;}
 	  frac_CPU_TimeBin[i] = corr_weight * avg_CPU_TimeBin[i];
 	  sum += frac_CPU_TimeBin[i];
 	}
 
-      for(i = All.HighestOccupiedTimeBin; i >= 0 && tot_count[i] > 0; i--)
-	{
-	  if(sum)
-	    frac_CPU_TimeBin[i] /= sum;
-	}
+      for(i = All.HighestOccupiedTimeBin; i >= 0 && tot_count[i] > 0; i--) {if(sum) {frac_CPU_TimeBin[i] /= sum;}}
 
 
         printf("Occupied timebins: non-cells     cells       dt                 cumulative A D    avg-time  cpu-frac\n");
@@ -742,7 +770,7 @@ void output_log_messages(void)
 #ifdef PMGRID
         if(All.PM_Ti_endstep == All.Ti_Current)
         {
-            printf("PM-Step. Total: %10llu  %10llu    Sum: %10llu\n", tot - tot_sph, tot_sph, tot);
+            printf("PM-Step. Total: %10llu  %10llu    Sum: %10llu\n\n", tot - tot_sph, tot_sph, tot);
 #ifndef IO_REDUCED_MODE
             fprintf(FdTimebin, "PM-Step. Total: %10llu  %10llu    Sum: %10llu\n", tot - tot_sph, tot_sph, tot);
 #endif
@@ -750,7 +778,7 @@ void output_log_messages(void)
         else
 #endif
         {
-            printf("Total active:   %10llu  %10llu    Sum: %10llu\n", tot - tot_sph, tot_sph, tot);
+            printf("Total active:   %10llu  %10llu    Sum: %10llu\n\n", tot - tot_sph, tot_sph, tot);
 #ifndef IO_REDUCED_MODE
             fprintf(FdTimebin, "Total active:   %10llu  %10llu    Sum: %10llu\n", tot - tot_sph, tot_sph, tot);
 #endif
@@ -774,8 +802,7 @@ void write_cpu_log(void)
 
   CPU_Step[CPU_MISC] += measure_time();
 
-  for(i = 1, CPU_Step[0] = 0; i < CPU_PARTS; i++)
-    CPU_Step[0] += CPU_Step[i];
+  for(i = 1, CPU_Step[0] = 0; i < CPU_PARTS; i++) {CPU_Step[0] += CPU_Step[i];}
 
   MPI_Reduce(CPU_Step, max_CPU_Step, CPU_PARTS, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
   MPI_Reduce(CPU_Step, avg_CPU_Step, CPU_PARTS, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
@@ -783,8 +810,7 @@ void write_cpu_log(void)
 
   if(ThisTask == 0)
     {
-      for(i = 0; i < CPU_PARTS; i++)
-	avg_CPU_Step[i] /= NTask;
+      for(i = 0; i < CPU_PARTS; i++) {avg_CPU_Step[i] /= NTask;}
 
       put_symbol(0.0, 1.0, '#');
 
@@ -807,7 +833,7 @@ void write_cpu_log(void)
       put_symbol(tsum / max_CPU_Step[0], 1.0, '-');
 
 #ifndef IO_REDUCED_MODE
-      fprintf(FdBalance, "Step=%7d  sec=%10.3f  Nf=%2d%09d  %s\n", All.NumCurrentTiStep, max_CPU_Step[0],
+      fprintf(FdBalance, "Step=%7lld  sec=%10.3f  Nf=%2d%09d  %s\n", (long long) All.NumCurrentTiStep, max_CPU_Step[0],
 	      (int) (GlobNumForceUpdate / 1000000000), (int) (GlobNumForceUpdate % 1000000000), CPU_String);
       fflush(FdBalance);
 #endif
@@ -837,7 +863,7 @@ void write_cpu_log(void)
 #endif
   if(ThisTask == 0)
     {
-      fprintf(FdCPU, "Step %d, Time: %g, CPUs: %d\n", All.NumCurrentTiStep, All.Time, NTask);
+      fprintf(FdCPU, "Step %lld, Time: %g, CPUs: %d\n",(long long) All.NumCurrentTiStep, All.Time, NTask);
       fprintf(FdCPU,
 	      "total         %10.2f  %5.1f%%\n"
 	      "treegrav      %10.2f  %5.1f%%\n"
@@ -846,12 +872,24 @@ void write_cpu_log(void)
 	      "   treewalk   %10.2f  %5.1f%%\n"
 	      "   treecomm   %10.2f  %5.1f%%\n"
 	      "   treeimbal  %10.2f  %5.1f%%\n"
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 	      "adaptgrav     %10.2f  %5.1f%%\n"
 	      "   agsdensity %10.2f  %5.1f%%\n"
 	      "   agscomm    %10.2f  %5.1f%%\n"
 	      "   agsimbal   %10.2f  %5.1f%%\n"
           "   agsmisc    %10.2f  %5.1f%%\n"
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+        "dyndiff       %10.2f  %5.1f%%\n"
+        "   compute    %10.2f  %5.1f%%\n"
+        "   comm       %10.2f  %5.1f%%\n"
+        "   wait       %10.2f  %5.1f%%\n"
+        "   misc       %10.2f  %5.1f%%\n"
+        "velsmooth     %10.2f  %5.1f%%\n"
+        "   compute    %10.2f  %5.1f%%\n"
+        "   comm       %10.2f  %5.1f%%\n"
+        "   wait       %10.2f  %5.1f%%\n"
+        "   misc       %10.2f  %5.1f%%\n"
 #endif
 	      "pmgrav        %10.2f  %5.1f%%\n"
 	      "hydro         %10.2f  %5.1f%%\n"
@@ -892,13 +930,25 @@ void write_cpu_log(void)
     All.CPU_Sum[CPU_TREEWALK1] + All.CPU_Sum[CPU_TREEWALK2], (All.CPU_Sum[CPU_TREEWALK1] + All.CPU_Sum[CPU_TREEWALK2]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_TREESEND] + All.CPU_Sum[CPU_TREERECV], (All.CPU_Sum[CPU_TREESEND] + All.CPU_Sum[CPU_TREERECV]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_TREEWAIT1] + All.CPU_Sum[CPU_TREEWAIT2], (All.CPU_Sum[CPU_TREEWAIT1] + All.CPU_Sum[CPU_TREEWAIT2]) / All.CPU_Sum[CPU_ALL] * 100,
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
     All.CPU_Sum[CPU_AGSDENSCOMPUTE] + All.CPU_Sum[CPU_AGSDENSWAIT] + All.CPU_Sum[CPU_AGSDENSCOMM] + All.CPU_Sum[CPU_AGSDENSMISC],
               (All.CPU_Sum[CPU_AGSDENSCOMPUTE] + All.CPU_Sum[CPU_AGSDENSWAIT] + All.CPU_Sum[CPU_AGSDENSCOMM] + All.CPU_Sum[CPU_AGSDENSMISC]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_AGSDENSCOMPUTE], (All.CPU_Sum[CPU_AGSDENSCOMPUTE]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_AGSDENSCOMM], (All.CPU_Sum[CPU_AGSDENSCOMM]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_AGSDENSWAIT], (All.CPU_Sum[CPU_AGSDENSWAIT]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_AGSDENSMISC], (All.CPU_Sum[CPU_AGSDENSMISC]) / All.CPU_Sum[CPU_ALL] * 100,
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    (All.CPU_Sum[CPU_DYNDIFFCOMPUTE] + All.CPU_Sum[CPU_DYNDIFFWAIT] + All.CPU_Sum[CPU_DYNDIFFCOMM] + All.CPU_Sum[CPU_DYNDIFFMISC]), (All.CPU_Sum[CPU_DYNDIFFCOMPUTE] + All.CPU_Sum[CPU_DYNDIFFWAIT] + All.CPU_Sum[CPU_DYNDIFFCOMM] + All.CPU_Sum[CPU_DYNDIFFMISC]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_DYNDIFFCOMPUTE], (All.CPU_Sum[CPU_DYNDIFFCOMPUTE]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_DYNDIFFWAIT], (All.CPU_Sum[CPU_DYNDIFFWAIT]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_DYNDIFFCOMM], (All.CPU_Sum[CPU_DYNDIFFCOMM]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_DYNDIFFMISC], (All.CPU_Sum[CPU_DYNDIFFMISC]) / All.CPU_Sum[CPU_ALL] * 100,
+    (All.CPU_Sum[CPU_IMPROVDIFFCOMPUTE] + All.CPU_Sum[CPU_IMPROVDIFFWAIT] + All.CPU_Sum[CPU_IMPROVDIFFCOMM] + All.CPU_Sum[CPU_IMPROVDIFFMISC]), (All.CPU_Sum[CPU_IMPROVDIFFCOMPUTE] + All.CPU_Sum[CPU_IMPROVDIFFWAIT] + All.CPU_Sum[CPU_IMPROVDIFFCOMM] + All.CPU_Sum[CPU_IMPROVDIFFMISC]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_IMPROVDIFFCOMPUTE], (All.CPU_Sum[CPU_IMPROVDIFFCOMPUTE]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_IMPROVDIFFWAIT], (All.CPU_Sum[CPU_IMPROVDIFFWAIT]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_IMPROVDIFFCOMM], (All.CPU_Sum[CPU_IMPROVDIFFCOMM]) / All.CPU_Sum[CPU_ALL] * 100,
+    All.CPU_Sum[CPU_IMPROVDIFFMISC], (All.CPU_Sum[CPU_IMPROVDIFFMISC]) / All.CPU_Sum[CPU_ALL] * 100,
 #endif
     All.CPU_Sum[CPU_MESH], (All.CPU_Sum[CPU_MESH]) / All.CPU_Sum[CPU_ALL] * 100,
     All.CPU_Sum[CPU_DENSCOMPUTE] + All.CPU_Sum[CPU_DENSWAIT] + All.CPU_Sum[CPU_DENSCOMM] + All.CPU_Sum[CPU_DENSMISC]
@@ -977,7 +1027,6 @@ void put_symbol(double t0, double t1, char c)
 
 
 
-#ifndef IO_REDUCED_MODE
 /*! This routine first calls a computation of various global
  * quantities of the particle distribution, and then writes some
  * statistics about the energies in the various particle components to
@@ -985,6 +1034,7 @@ void put_symbol(double t0, double t1, char c)
  */
 void energy_statistics(void)
 {
+#ifndef IO_REDUCED_MODE
   compute_global_quantities_of_system();
 
   if(ThisTask == 0)
@@ -1004,8 +1054,8 @@ void energy_statistics(void)
       fprintf(FdEnergy," \n");
       fflush(FdEnergy);
     }
-}
 #endif
+}
 
 
 
@@ -1021,7 +1071,7 @@ void output_extra_log_messages(void)
         double hubble_a;
         
         hubble_a = hubble_function(All.Time);
-        fprintf(FdDE, "%d %g %e ", All.NumCurrentTiStep, All.Time, hubble_a);
+        fprintf(FdDE, "%lld %g %e ", (long long) All.NumCurrentTiStep, All.Time, hubble_a);
 #ifndef GR_TABULATED_COSMOLOGY_W
         fprintf(FdDE, "%e ", All.DarkEnergyConstantW);
 #else

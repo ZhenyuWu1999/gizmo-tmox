@@ -12,10 +12,10 @@
  */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * substantially by Phil Hopkins (phopkins@caltech.edu) for GIZMO; these 
  * modifications include the addition of various timestep criteria, the WAKEUP 
- * additions, and various changes of units and variable naming conventions throughout. 
+ * additions, and various changes of units and variable naming conventions throughout.
  */
 
 static double dt_displacement = 0;
@@ -82,8 +82,7 @@ void find_timesteps(void)
     
     if(All.HighestActiveTimeBin == All.HighestOccupiedTimeBin || dt_displacement == 0)
         find_dt_displacement_constraint(All.cf_hubble_a * All.cf_atime * All.cf_atime);
- 
-    
+     
 #ifdef DIVBCLEANING_DEDNER
     /* need to calculate the global fastest wave speed to manage the damping terms stably */
     if((All.HighestActiveTimeBin == All.HighestOccupiedTimeBin)||(All.FastestWaveSpeed == 0))
@@ -133,7 +132,7 @@ void find_timesteps(void)
     
     integertime ti_min_glob;
     
-    MPI_Allreduce(&ti_step, &ti_min_glob, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(&ti_step, &ti_min_glob, 1, MPI_TYPE_TIME, MPI_MIN, MPI_COMM_WORLD);
 #endif
     
     
@@ -146,7 +145,7 @@ void find_timesteps(void)
 #else
         ti_step = get_timestep(i, &aphys, 0);
 #endif
-        
+
         /* make it a power 2 subdivision */
         ti_min = TIMEBASE;
         while(ti_min > ti_step)
@@ -301,62 +300,76 @@ integertime get_timestep(int p,		/*!< particle index */
                          double *aphys,	/*!< acceleration (physical units) */
                          int flag	/*!< either 0 for normal operation, or finite timestep to get corresponding aphys */ )
 {
-    double ax, ay, az, ac;
-    double csnd = 0, dt = 0, dt_courant = 0, dt_divv = 0;
-    integertime ti_step;
-    int k; k=0;
+    double ax, ay, az, ac, csnd = 0, dt = All.MaxSizeTimestep, dt_courant = 0, dt_divv = 0;
+    integertime ti_step; int k; k=0;
 #ifdef CHEMCOOL
-    double hubble_param;
-    
-    if(All.ComovingIntegrationOn)
-        hubble_param = All.HubbleParam;
-    else
-        hubble_param = 1.0;
+    double hubble_param; if(All.ComovingIntegrationOn) {hubble_param=All.HubbleParam;} else {hubble_param=1;}
 #endif
-    
+
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    P[p].SuperTimestepFlag = 0;
+    if( (P[p].Type==5) && P[p].is_in_a_binary ) // candidate: need to decide whether to use super timestepping for binaries
+    { 
+#if (SINGLE_STAR_TIMESTEPPING == 1) // to be conservative, use the semimajor axis, ie. the internal timescale is the orbital period
+	    double dt_bin = P[p].min_bh_t_orbital / (2.*M_PI); // sqrt(a^3/GM) for binary
+	    if(0.03*P[p].COM_dt_tidal>dt_bin) {P[p].SuperTimestepFlag=2;
+	    } // external timestep is appropriately larger than 'internal' timestep, so use super-timestepping routine
+#else // to be more aggressive, use the instantaneous orbital timescale, ie. freefall time from the CURRENT orbital separation. This lets us super step an orbit on the close passages, even when it is affected by tides at apopase
+	    double dr = sqrt(P[p].comp_dx[0]*P[p].comp_dx[0] + P[p].comp_dx[1]*P[p].comp_dx[1] + P[p].comp_dx[2]*P[p].comp_dx[2]);
+	    double dt_bin = sqrt(dr*dr*dr / (All.G * (P[p].Mass + P[p].comp_Mass)));
+        if(0.005*P[p].COM_dt_tidal>dt_bin) {P[p].SuperTimestepFlag=2;} // external timestep is appropriately larger than 'internal' timestep, so use super-timestepping routine [constant here stricter for more aggressive routine]
+#endif
+    }
+#endif
     
     if(flag == 0)
     {
         ax = All.cf_a2inv * P[p].GravAccel[0];
         ay = All.cf_a2inv * P[p].GravAccel[1];
         az = All.cf_a2inv * P[p].GravAccel[2];
-        
 #ifdef PMGRID
         ax += All.cf_a2inv * P[p].GravPM[0];
         ay += All.cf_a2inv * P[p].GravPM[1];
         az += All.cf_a2inv * P[p].GravPM[2];
 #endif
-        
-#ifdef TURB_DRIVING
-        if(P[p].Type==0)
-        {
-            ax += SphP[p].TurbAccel[0];
-            ay += SphP[p].TurbAccel[1];
-            az += SphP[p].TurbAccel[2];
-        }
+#if defined(TIDAL_TIMESTEP_CRITERION)
+#if defined(RT_USE_GRAVTREE)
+        if(P[p].Type>0) // strictly this is better for accuracy, but not necessary
 #endif
-        
+        ax = ay = az = 0.0; // we're getting our gravitational timestep criterion from the tidal tensor, but still want to do the accel criterion for other forces
+#endif
+
         if(P[p].Type == 0)
         {
             ax += SphP[p].HydroAccel[0];
             ay += SphP[p].HydroAccel[1];
             az += SphP[p].HydroAccel[2];
+#ifdef TURB_DRIVING
+            ax += SphP[p].TurbAccel[0];
+            ay += SphP[p].TurbAccel[1];
+            az += SphP[p].TurbAccel[2];
+#endif
+#ifdef RT_RAD_PRESSURE_OUTPUT
+            ax += SphP[p].RadAccel[0];
+            ay += SphP[p].RadAccel[1];
+            az += SphP[p].RadAccel[2];
+#endif
         }
-        
+
         ac = sqrt(ax * ax + ay * ay + az * az);	/* this is now the physical acceleration */
 #ifdef TURB_DRIVING
         if(P[p].Type==0)
-        {
-            /* because the turbulent acceleration is a random variable, we dont want it to catch us by surprise if it moves up, so 
-                we include a safety factor here which (very crudely) approximates the maximum amplitude it could reach */
+        { /* because the turbulent acceleration is a random variable, we dont want it to catch us by surprise if it moves up, so
+            we include a safety factor here which (very crudely) approximates the maximum amplitude it could reach */
             double a_max_safety = 1.4 * sqrt(pow(All.StKmax,NUMDIMS) * All.StEnergy / All.StDecay);
             ac = sqrt(ac*ac + a_max_safety*a_max_safety);
         }
 #endif
+        
         *aphys = ac;
     }
     else
-        ac = *aphys;
+    {ac = *aphys;}
     
     if(ac == 0) ac = 1.0e-30;
     
@@ -369,25 +382,22 @@ integertime get_timestep(int p,		/*!< particle index */
         
         ac = 2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * All.ForceSoftening[P[p].Type] / (dt * dt);
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-        ac = 2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * DMAX(PPP[p].AGS_Hsml,All.ForceSoftening[P[p].Type]) / (dt * dt);
+        ac = 2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * PPP[p].AGS_Hsml / (dt * dt);
 #endif
 #ifdef ADAPTIVE_GRAVSOFT_FORGAS
-        if(P[p].Type==0)
-            ac = 2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * DMAX(PPP[p].Hsml,All.ForceSoftening[P[p].Type]) / (dt * dt);
+        if(P[p].Type==0) {ac = 2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * PPP[p].Hsml / (dt * dt);}
 #endif
         *aphys = ac;
         return flag;
     }
-    
+
     dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * All.ForceSoftening[P[p].Type] / ac);
+
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-    dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime  * KERNEL_CORE_SIZE * DMAX(PPP[p].AGS_Hsml,All.ForceSoftening[P[p].Type]) / ac);
+    dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime  * KERNEL_CORE_SIZE * PPP[p].AGS_Hsml / ac);
 #endif
 #ifdef ADAPTIVE_GRAVSOFT_FORGAS
-    if(P[p].Type == 0)
-    {
-        dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * DMAX(PPP[p].Hsml,All.ForceSoftening[P[p].Type]) / ac);
-    }
+    if(P[p].Type == 0) {dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * PPP[p].Hsml / ac);}
 #endif
 
 #if (defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)) && defined(GALSF) && defined(GALSF_FB_MECHANICAL)
@@ -395,44 +405,81 @@ integertime get_timestep(int p,		/*!< particle index */
     {
         if((All.ComovingIntegrationOn))
         {
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
-            double ags_h = DMAX(PPP[p].AGS_Hsml , DMAX(PPP[p].Hsml,All.ForceSoftening[P[p].Type]));
-            ags_h = DMIN(ags_h, DMAX(100.*All.ForceSoftening[P[p].Type] , 10.*PPP[p].AGS_Hsml));
-#else
-            double ags_h = DMAX(PPP[p].Hsml,All.ForceSoftening[P[p].Type]);
+            double ags_h = DMAX(PPP[p].Hsml, All.ForceSoftening[P[p].Type]);
             ags_h = DMIN(ags_h, 10.*All.ForceSoftening[P[p].Type]);
+#ifdef ADAPTIVE_GRAVSOFT_FORALL
+            ags_h = DMAX(PPP[p].AGS_Hsml , DMAX(PPP[p].Hsml,All.ForceSoftening[P[p].Type]));
+            ags_h = DMIN(ags_h, DMAX(100.*All.ForceSoftening[P[p].Type] , 10.*PPP[p].AGS_Hsml));
 #endif
             dt = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime  * KERNEL_CORE_SIZE * ags_h / ac);
         }
     }
 #endif
 
+#ifdef TIDAL_TIMESTEP_CRITERION // tidal criterion obtains the same energy error in an optimally-softened Plummer sphere over ~100 crossing times as the Power 2003 criterion
+    double dt_tidal = 0.; {int k; for(k=0; k<3; k++) {dt_tidal += P[p].tidal_tensorps[k][k]*P[p].tidal_tensorps[k][k];}} // this is diagonalized already in the gravity loop
+    dt_tidal = sqrt(2. * All.ErrTolIntAccuracy / sqrt(dt_tidal / 6)); // recovers sqrt(eta) * tdyn for a Keplerian potential
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    if(P[p].SuperTimestepFlag>=2) {dt_tidal = sqrt(2*All.ErrTolIntAccuracy) * P[p].COM_dt_tidal;}
+#endif
+    dt=DMIN(dt,dt_tidal);
+#endif
     
+#ifdef SINGLE_STAR_TIMESTEPPING // this ensures that binaries advance in lock-step, which gives superior conservation
+    if(P[p].Type == 5)
+    {
+        double dt_2body = sqrt(2*All.ErrTolIntAccuracy) * 0.3 / (1./P[p].min_bh_approach_time + 1./P[p].min_bh_freefall_time); // timestep is harmonic mean of freefall and approach time
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    	if(P[p].is_in_a_binary && (P[p].SuperTimestepFlag >= 2)) //binary candidate or a confirmed binary
+	    {    // First we need to construct the same 2-body timescale as above, but from the binary parameters. If this is longer than the above, there is another star that is requiring us to
+	         // take a short timestep, so we better not super-timestep otherwise we risk messing up that star's integration. But if it is consistent with the above, then we can safely super-timestep
+	        double Mtot=P[p].comp_Mass+P[p].Mass, dr=0,dv=0,dv_dot_dx=0, binary_dt_2body=0;
+	        for(k=0;k<3;k++) {dr+=P[p].comp_dx[k]*P[p].comp_dx[k]; dv+=P[p].comp_dv[k]*P[p].comp_dv[k]; dv_dot_dx+=P[p].comp_dx[k]*P[p].comp_dv[k];}
+	        dr += All.SofteningTable[5]*All.SofteningTable[5]; dr=sqrt(dr); if(dv>0) {dv=sqrt(dv);} else {dv=0;}
+            double dt_2body_base = 1/(1./P[p].min_bh_approach_time + 1./P[p].min_bh_freefall_time); // timestep is harmonic mean of freefall and approach time
+	        binary_dt_2body = 1. / (dv / dr + sqrt(All.G * Mtot / (dr*dr*dr)));
+	        if(fabs(binary_dt_2body - dt_2body_base)/dt_2body_base < 1e-2)
+	        { // If consistent with the binary parameters, we choose a super-timestep that gives ~constant number of timesteps per orbit
+                double SUPERTIMESTEPPING_NUM_STEPS_PER_ORBIT = 50;
+                dt_2body = 2.*M_PI / SUPERTIMESTEPPING_NUM_STEPS_PER_ORBIT * (binary_dt_2body*2); // orbital frequency is |dr x dv| / r^2, so timestep will be inverse to this
+	        } else {P[p].SuperTimestepFlag = 0;}  // we still have to take a proper short N-body integration timestep due to a third body whose approach requires careful integration, so no super timestepping is possible
+	    }
+#endif
+        dt = DMIN(dt, dt_2body);
+    }
+#endif // SINGLE_STAR_TIMESTEPPING
     
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
     /* make sure smoothing length of non-gas particles doesn't change too much in one timestep */
-    if(P[p].Type > 0)
+    if(((1 << P[p].Type) & (ADAPTIVE_GRAVSOFT_FORALL)) && (P[p].Type > 0))
     {
-        if(PPP[p].AGS_Hsml > 1.01*All.ForceSoftening[P[p].Type])
-        {
-            double dt_divv = 0.25 / (MIN_REAL_NUMBER + All.cf_a2inv*fabs(P[p].Particle_DivVel));
-            if(dt_divv < dt) {dt = dt_divv;}
-            double dt_cour = All.CourantFac * (Get_Particle_Size_AGS(p)*All.cf_atime) / (MIN_REAL_NUMBER + 0.5*P[p].AGS_vsig*All.cf_afac3);
-            if(dt_cour < dt) {dt = dt_cour;}
-        }
+        double dt_divv = 0.1 / (MIN_REAL_NUMBER + All.cf_a2inv*fabs(P[p].Particle_DivVel)); // with new integration accuracy in gravtree, we may not need to be super-conservative here. old code used pre-factor 0.25 here, see if we can get away with the larger value which is standard for gas below
+        if(dt_divv < dt) {dt = dt_divv;}
+        double dt_cour = 2. * All.CourantFac * (Get_Particle_Size_AGS(p)*All.cf_atime) / (MIN_REAL_NUMBER + 0.5*P[p].AGS_vsig*All.cf_afac3); // can be generous here, really the signal velocity isn't that important in the collisionless case, but it is important with some of the physics above //
+        if(dt_cour < dt) {dt = dt_cour;}
     }
 #endif
 
 
+#ifdef DM_FUZZY
+    if((P[p].Type > 0) && (P[p].AGS_Density > 0))
+    {
+        /* fuzzy DM admits longitudinal waves with group velocity =(hbar/m_dm)*k, so need a courant criterion, but because of scaling with k (like diffusion), timestep is quadratic in resolution */
+        double L_particle_ags_x = Get_Particle_Size_AGS(p) * All.cf_atime;
+        double dt_cour_ags_fuzzy = 0.25 * (L_particle_ags_x*L_particle_ags_x) / All.ScalarField_hbar_over_mass; // wavespeed of resolve-able waves
+        if(dt_cour_ags_fuzzy < dt) {dt = dt_cour_ags_fuzzy;}
+        dt_cour_ags_fuzzy = 0.25 * L_particle_ags_x / sqrt(MIN_REAL_NUMBER + (10./9.)*P[p].AGS_Numerical_QuantumPotential/P[p].Mass); // wavespeed based on 'stored' sub-grid energy [can get comparable]
+        if(dt_cour_ags_fuzzy < dt) {dt = dt_cour_ags_fuzzy;}
+    }
+#endif
 
 
 #ifdef GRAIN_FLUID
-    if(P[p].Type > 0)
+    if((1 << P[p].Type) & (GRAIN_PTYPES))
     {
-        csnd = GAMMA * GAMMA_MINUS1 * P[p].Gas_InternalEnergy;
-        int k;
-        for(k=0;k<3;k++) {csnd += (P[p].Gas_Velocity[k]-P[p].Vel[k])*(P[p].Gas_Velocity[k]-P[p].Vel[k]);}
-#ifdef GRAIN_LORENTZFORCE
+        csnd = convert_internalenergy_soundspeed2(p, P[p].Gas_InternalEnergy);
+        int k; for(k=0;k<3;k++) {csnd += (P[p].Gas_Velocity[k]-P[p].Vel[k])*(P[p].Gas_Velocity[k]-P[p].Vel[k]);}
+#if defined(GRAIN_LORENTZFORCE)
         for(k=0;k<3;k++) {csnd += P[p].Gas_B[k]*P[p].Gas_B[k] / (2.0 * P[p].Gas_Density);}
 #endif
         csnd = sqrt(csnd);
@@ -513,6 +560,82 @@ integertime get_timestep(int p,		/*!< particle index */
             
 
             
+#if defined(RADTRANSFER)
+            {
+                int kf;
+                double dt_rad = 1.e10 * dt;
+                for(kf=0;kf<N_RT_FREQ_BINS;kf++)
+                {
+#if defined(RT_SOLVER_EXPLICIT) && defined(RT_COMPGRAD_EDDINGTON_TENSOR) && !defined(RT_EVOLVE_FLUX) /* for explicit diffusion, we include the usual second-order diffusion timestep */
+                    double gradETmag=0; for(k=0;k<3;k++) {gradETmag += SphP[p].Gradients.E_gamma_ET[kf][k]*SphP[p].Gradients.E_gamma_ET[kf][k];}
+                    double L_ETgrad_inv = sqrt(gradETmag) / (1.e-37 + SphP[p].E_gamma[kf] * SphP[p].Density/P[p].Mass);
+                    double L_RT_diffusion = DMAX(L_particle , 1./(L_ETgrad_inv + 1./L_particle)) * All.cf_atime;
+                    double dt_rt_diffusion = dt_prefac_diffusion * L_RT_diffusion*L_RT_diffusion / (MIN_REAL_NUMBER + rt_diffusion_coefficient(p,kf));
+                    double dt_advective = dt_rt_diffusion * DMAX(1,DMAX(L_particle , 1/(MIN_REAL_NUMBER + L_ETgrad_inv))*All.cf_atime / L_RT_diffusion);
+#ifdef RT_FLUXLIMITER
+                    if(dt_advective > dt_rt_diffusion) {dt_rt_diffusion *= 1. + (1.-SphP[p].Lambda_FluxLim[kf]) * (dt_advective/dt_rt_diffusion-1.);}
+                    if((SphP[p].Lambda_FluxLim[kf] <= 0)||(dt_rt_diffusion<=0)) {dt_rt_diffusion = 1.e9 * dt;}
+#endif
+                    if((SphP[p].E_gamma[kf] <= MIN_REAL_NUMBER) || (SphP[p].E_gamma_Pred[kf] <= MIN_REAL_NUMBER)) {dt_rt_diffusion = dt_advective;}
+#ifdef SUPER_TIMESTEP_DIFFUSION
+                    if(dt_rt_diffusion < dt_superstep_explicit) dt_superstep_explicit = dt_rt_diffusion; // explicit time-step
+                    double dt_advective = dt_rt_diffusion * DMAX(1,DMAX(L_particle , 1/(MIN_REAL_NUMBER + L_ETgrad_inv))*All.cf_atime / L_RT_diffusion);
+                    if(dt_advective < dt_rad) dt_rad = dt_advective; // 'advective' timestep: needed to limit super-stepping
+#else
+                    if(dt_rt_diffusion < dt_rad) dt_rad = dt_rt_diffusion; // normal explicit time-step
+#endif
+#endif
+#if defined(RT_RAD_PRESSURE_FORCES) && defined(RT_COMPGRAD_EDDINGTON_TENSOR) && !defined(RT_EVOLVE_FLUX) // here the acceleration isn't saved to RadAccel so we calculate that timestep constraint
+                    double gradErad=0; for(k=0;k<3;k++) {gradErad+=SphP[p].Gradients.E_gamma_ET[kf][k]*SphP[p].Gradients.E_gamma_ET[kf][k];}
+                    double radacc = (sqrt(gradErad) / SphP[p].Density) / All.cf_atime; // radiation acceleration for a timestep criterion
+#ifdef RT_FLUXLIMITER
+                    radacc *= SphP[p].Lambda_FluxLim[kf]; // apply flux-limiter
+#endif
+                    if(gradErad > 0 && radacc > 0)
+                    {
+                        double dt_radacc = sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * KERNEL_CORE_SIZE * DMIN(All.ForceSoftening[0], PPP[p].Hsml) / radacc);
+                        if(dt_radacc < dt_rad) {dt_rad = dt_radacc;}
+                    }
+#endif
+                }
+                /* even with a fully-implicit solver, we require a CFL-like criterion on timesteps (much larger steps allowed for stability, but not accuracy) */
+                dt_courant = All.CourantFac * (L_particle*All.cf_atime) / C_LIGHT_CODE_REDUCED; /* courant-type criterion, using the reduced speed of light */
+#ifdef RT_M1
+#ifndef GALSF
+                dt_rad = dt_courant;
+#endif
+                double L_RT_diffusion = L_particle*All.cf_atime;
+                for(kf=0;kf<N_RT_FREQ_BINS;kf++)
+                {
+                    double dt_rt_diffusion = dt_prefac_diffusion * L_RT_diffusion*L_RT_diffusion / (MIN_REAL_NUMBER + rt_diffusion_coefficient(p,kf));
+#ifdef GALSF
+                    /* ignore particles where the radiation energy density is basically non-existant */
+                    if((SphP[p].E_gamma[kf] <= MIN_REAL_NUMBER) ||
+                       (SphP[p].E_gamma_Pred[kf] <= MIN_REAL_NUMBER) ||
+                       (SphP[p].E_gamma[kf] < 1.e-5*P[p].Mass*SphP[p].InternalEnergy)) {dt_rt_diffusion = 1.e10 * dt;}
+#endif
+                    if(dt_rt_diffusion < dt_rad) dt_rad = dt_rt_diffusion;
+                }
+                if(dt_rad > 1.e3*dt_courant) {dt_rad = 1.e3*dt_courant;}
+                if(dt_courant > dt_rad) {dt_rad = dt_courant;}
+#if defined(RT_CHEM_PHOTOION)
+                /* since we're allowing rather large timesteps above in special conditions, make sure this doesn't overshoot the recombination time for the opacity to 
+                    change, which can happen particularly for ionizing photons */
+                if(kf==RT_FREQ_BIN_H0)
+                {
+                    double ne_cgs = (SphP[p].Density * All.cf_a3inv * All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam) / PROTONMASS;
+                    double dt_recombination = All.CourantFac * (3.3e12/ne_cgs) / (All.UnitTime_in_s / All.HubbleParam);
+                    double dt_change = 1.e10*dt; if((SphP[p].E_gamma[kf] > 0)&&(fabs(SphP[p].Dt_E_gamma[kf])>0)) {dt_change = SphP[p].E_gamma[kf] / fabs(SphP[p].Dt_E_gamma[kf]);}
+                    dt_recombination = DMIN(DMAX(dt_recombination,dt_change), DMAX(dt_courant,dt_rad));
+                    if(dt_recombination < dt_rad) {dt_rad = dt_recombination;}
+                }
+#endif
+#else
+                if(dt_courant < dt_rad) {dt_rad = dt_courant;}
+#endif
+                if(dt_rad < dt) dt = dt_rad;
+            }
+#endif
     
     
 #ifdef VISCOSITY
@@ -578,7 +701,8 @@ integertime get_timestep(int p,		/*!< particle index */
                 dt_divv = 1.5 / fabs(All.cf_a2inv * divVel);
                 if(dt_divv < dt) {dt = dt_divv;}
             }
-            
+	    
+	    
             
             
 #ifdef SUPER_TIMESTEP_DIFFUSION
@@ -638,6 +762,28 @@ integertime get_timestep(int p,		/*!< particle index */
         } // closes if(P[p].Type == 0) [gas particle check] //
     
     
+#if defined(DM_SIDM)
+    /* Reduce time-step if this particle got interaction probabilities > 0.2 during the last time-step */
+    if((1 << P[p].Type) & (DM_SIDM))
+    {
+        if(P[p].dt_step_sidm > 0)
+        {
+            double dt_sidm_physical = P[p].dt_step_sidm * All.Timebase_interval / All.cf_hubble_a;
+            if(dt_sidm_physical < dt) {dt = dt_sidm_physical;}
+        }
+        if(dt > 0)
+        {
+            double p_target = 0.2; // desired maximum probability per timestep
+            double dV[3]; for(k=0;k<3;k++) {dV[k]=P[p].AGS_vsig*All.cf_afac3*All.cf_atime/sqrt(3.);} // convert signal vel to velocity dispersion for estimating rates
+#ifdef GRAIN_COLLISIONS
+            double p_dt = prob_of_grain_interaction(return_grain_cross_section_per_unit_mass(p),P[p].Mass,0.,PPP[p].AGS_Hsml,dV,dt,p); // probability of interacting with another grain super-particle well within kernel, assuming same mass, H, and V~signalvel, for current timestep dt
+#else
+            double p_dt = prob_of_interaction(P[p].Mass,0.,PPP[p].AGS_Hsml,dV,dt); // probability of interacting with another DM particle well within kernel, assuming same mass, H, and V~signalvel, for current timestep dt
+#endif
+            if(p_dt > p_target) {dt = p_target;}
+        }
+    }
+#endif
     
     
     // add a 'stellar evolution timescale' criterion to the timestep, to prevent too-large jumps in feedback //
@@ -658,28 +804,42 @@ integertime get_timestep(int p,		/*!< particle index */
         if(mcorr < 1 && mcorr > 0) {dt_stellar_evol /= mcorr;}
         if(dt_stellar_evol < 1.e-6) {dt_stellar_evol = 1.e-6;}
         dt_stellar_evol /= (0.001*All.UnitTime_in_Megayears/All.HubbleParam); // convert to code units //
-        if(dt_stellar_evol>0)
-            if(dt_stellar_evol<dt)
-                dt = dt_stellar_evol;
+        if(dt_stellar_evol>0) {if(dt_stellar_evol<dt) {dt = dt_stellar_evol;}}
     }
 #endif
     
     
 #ifdef BLACK_HOLES
+
+#ifdef BH_WAKEUP_GAS
+    if(P[p].Type == 0)
+    {
+    	double dt_bh = 2.*(P[p].LowestBHTimeBin ? ((integertime)1 <<  P[p].LowestBHTimeBin) : 0) * All.Timebase_interval/All.cf_hubble_a;
+    	if(dt>dt_bh) {dt=1.01*dt_bh; P[p].LowestBHTimeBin=TIMEBINS;}
+    }
+#endif	
+
     if(P[p].Type == 5)
     {
-        double dt_accr = 1.e-2 * 4.2e7 * SEC_PER_YEAR / All.UnitTime_in_s;
+#ifndef SINGLE_STAR_SINK_DYNAMICS
+      double dt_accr = 1.e-2 * 4.2e7 * SEC_PER_YEAR / All.UnitTime_in_s; // this is the Eddington timescale; not relevant for low radiative efficiency
+#else
+      double dt_accr = All.MaxSizeTimestep;
+#endif      
         if(BPP(p).BH_Mdot > 0 && BPP(p).BH_Mass > 0)
         {
-#if defined(BH_GRAVCAPTURE_GAS) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(BH_GRAVCAPTURE_GAS) || defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK)
             /* really want prefactor to be ratio of median gas mass to bh mass */
             dt_accr = 0.001 * DMAX(BPP(p).BH_Mass, All.MaxMassForParticleSplit) / BPP(p).BH_Mdot;
-#ifdef SINGLE_STAR_FORMATION
-            dt_accr = 0.1 * DMAX(BPP(p).BH_Mass, 0.1*All.MinMassForParticleMerger) / BPP(p).BH_Mdot;
-#endif
+#if defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK)
+            dt_accr *= DMAX(0.1, All.BAL_f_accretion);
+#endif // BH_WIND_CONTINUOUS
 #else
             dt_accr = 0.05 * DMAX(BPP(p).BH_Mass , All.MaxMassForParticleSplit) / BPP(p).BH_Mdot;
-#endif // defined(BH_GRAVCAPTURE_GAS) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#endif // defined(BH_GRAVCAPTURE_GAS) || defined(BH_WIND_CONTINUOUS)	    
+#ifdef SINGLE_STAR_SINK_DYNAMICS
+            dt_accr = 0.1 * DMAX(BPP(p).BH_Mass, All.MinMassForParticleMerger) / BPP(p).BH_Mdot;
+#endif
         } // if(BPP(p).BH_Mdot > 0 && BPP(p).BH_Mass > 0)
 #ifdef BH_SEED_GROWTH_TESTS
             double dt_evol = 1.e4 * SEC_PER_YEAR / All.UnitTime_in_s;
@@ -689,15 +849,39 @@ integertime get_timestep(int p,		/*!< particle index */
             if(dt_accr > dt_evol) {dt_accr=dt_evol;}
 #endif
             if(dt_accr > 0 && dt_accr < dt) {dt = dt_accr;}
-        
-        double dt_ngbs = (BPP(p).BH_TimeBinGasNeighbor ? (1 << BPP(p).BH_TimeBinGasNeighbor) : 0) * All.Timebase_interval / All.cf_hubble_a;
-        if(dt > dt_ngbs && dt_ngbs > 0) {dt = 1.01 * dt_ngbs;}
-        
+
+        double dt_ngbs = (BPP(p).BH_TimeBinGasNeighbor ? (((integertime) 1) << BPP(p).BH_TimeBinGasNeighbor) : 0) * All.Timebase_interval / All.cf_hubble_a;
+        if(dt > dt_ngbs && dt_ngbs > 0) {dt = 1.01 * dt_ngbs; }
+
+#if defined(SINGLE_STAR_TIMESTEPPING)
+	    if(P[p].DensAroundStar > 0)
+	    {
+		double eps = DMAX(DMAX(BPP(p).SinkRadius, KERNEL_CORE_SIZE*All.ForceSoftening[5]), BPP(p).BH_dr_to_NearestGasNeighbor);
+		if(eps < MAX_REAL_NUMBER) {eps = DMAX(Get_Particle_Size(p), eps);} else {eps = Get_Particle_Size(p);}
+#if (ADAPTIVE_GRAVSOFT_FORALL & 32)
+		eps = DMAX(eps, KERNEL_CORE_SIZE*P[p].AGS_Hsml);
+#endif		
+		double dt_gas = sqrt(2*All.ErrTolIntAccuracy * pow(eps*All.cf_atime,3) / (All.G * P[p].Mass)); // fraction of the freefall time of the nearest gas particle from rest
+		if(dt > dt_gas && dt_gas > 0) {dt = 1.01 * dt_gas;}
+	    }
+            
+            if(P[p].StellarAge == All.Time){
+                // want a brand new sink to be on the lowest occupied timebin
+                long bin; for(bin = 0; bin < TIMEBINS; bin++) {if(TimeBinCount[bin] > 0) break;}
+                double dt_min =  ((bin ? (((integertime) 1) << bin) : 0) * All.Timebase_interval / All.cf_hubble_a);
+                if(dt > dt_min && dt_min > 0) dt = 1.01 * dt_min;
+            }
+#endif
     } // if(P[p].Type == 5)
+
+#ifdef BH_DEBUG_SPAWN_JET_TEST /* PFH: need to write this in a way that does not make assumptions about units/problem structure */
+    if(P[p].Type == 5 && dt>1.e-6) {dt=1.e-6;}
+    if(P[p].Type == 0 && P[p].ID == All.AGNWindID && dt>5.e-7)
+    {double dist_rad2 = pow((P[p].Pos[0]-0.5*All.BoxSize),2.0)+pow((P[p].Pos[1]-0.5*All.BoxSize),2.0)+pow((P[p].Pos[2]-0.5*All.BoxSize),2.0); if(sqrt(dist_rad2)<10.) {dt=5.e-7;}}
+#endif
 #endif // BLACK_HOLES
     
 
-    
     /* convert the physical timestep to dloga if needed. Note: If comoving integration has not been selected, All.cf_hubble_a=1. */
     dt *= All.cf_hubble_a;
     
@@ -705,55 +889,37 @@ integertime get_timestep(int p,		/*!< particle index */
     dt = All.MaxSizeTimestep;
 #endif
     
+    if(dt >= All.MaxSizeTimestep) {dt = All.MaxSizeTimestep;}
     
-    
-    if(dt >= All.MaxSizeTimestep)
-        dt = All.MaxSizeTimestep;
-    
-    
-    if(dt >= dt_displacement)
-        dt = dt_displacement;
-    
+    if(dt >= dt_displacement) {dt = dt_displacement;}
     
     if((dt < All.MinSizeTimestep)||(((integertime) (dt / All.Timebase_interval)) <= 1))
     {
-#ifdef STOP_WHEN_BELOW_MINTIMESTEP
-        printf("warning: Timestep wants to be below the limit `MinSizeTimestep'\n");
-        
+        PRINT_WARNING("warning: Timestep wants to be below the limit `MinSizeTimestep'");
         if(P[p].Type == 0)
         {
 #ifndef LONGIDS
-            printf
-            ("Part-ID=%d  dt=%g dtc=%g ac=%g xyz=(%g|%g|%g)  hsml=%g  maxcsnd=%g dt0=%g eps=%g\n",
+            PRINT_WARNING("Part-ID=%d  dt=%g dtc=%g ac=%g xyz=(%g|%g|%g)  hsml=%g  maxcsnd=%g dt0=%g eps=%g\n",
              (int) P[p].ID, dt, dt_courant * All.cf_hubble_a, ac, P[p].Pos[0], P[p].Pos[1], P[p].Pos[2],
-             PPP[p].Hsml, csnd,
-             sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * All.SofteningTable[P[p].Type] / ac) *
-             All.cf_hubble_a, All.SofteningTable[P[p].Type]);
+             PPP[p].Hsml, csnd, sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * All.SofteningTable[P[p].Type] / ac) * All.cf_hubble_a, All.SofteningTable[P[p].Type]);
 #else
-            printf
-            ("Part-ID=%llu  dt=%g dtc=%g ac=%g xyz=(%g|%g|%g)  hsml=%g  maxcsnd=%g dt0=%g eps=%g\n",
+            PRINT_WARNING("Part-ID=%llu  dt=%g dtc=%g ac=%g xyz=(%g|%g|%g)  hsml=%g  maxcsnd=%g dt0=%g eps=%g\n",
              (MyIDType) P[p].ID, dt, dt_courant * All.cf_hubble_a, ac, P[p].Pos[0], P[p].Pos[1], P[p].Pos[2],
-             PPP[p].Hsml, csnd,
-             sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * All.SofteningTable[P[p].Type] / ac) *
-             All.cf_hubble_a, All.SofteningTable[P[p].Type]);
+             PPP[p].Hsml, csnd, sqrt(2 * All.ErrTolIntAccuracy * All.cf_atime * All.SofteningTable[P[p].Type] / ac) * All.cf_hubble_a, All.SofteningTable[P[p].Type]);
 #endif // ndef LONGIDS
-            
-            
         }
         else // if(P[p].Type == 0)
         {
 #ifndef LONGIDS
-            printf("Part-ID=%d  dt=%g ac=%g xyz=(%g|%g|%g)\n", (int) P[p].ID, dt, ac, P[p].Pos[0], P[p].Pos[1],
-                   P[p].Pos[2]);
+            PRINT_WARNING("Part-ID=%d  dt=%g ac=%g xyz=(%g|%g|%g)\n", (int) P[p].ID, dt, ac, P[p].Pos[0], P[p].Pos[1], P[p].Pos[2]);
 #else
-            printf("Part-ID=%llu  dt=%g ac=%g xyz=(%g|%g|%g)\n", (MyIDType) P[p].ID, dt, ac, P[p].Pos[0],
-                   P[p].Pos[1], P[p].Pos[2]);
+            PRINT_WARNING("Part-ID=%llu  dt=%g ac=%g xyz=(%g|%g|%g)\n", (MyIDType) P[p].ID, dt, ac, P[p].Pos[0], P[p].Pos[1], P[p].Pos[2]);
 #endif // ndef LONGIDS
         }
-        fflush(stdout);
-        fprintf(stderr, "\n @ fflush \n");
+        fflush(stdout); fprintf(stderr, "\n @ fflush \n");
+#ifdef STOP_WHEN_BELOW_MINTIMESTEP
         endrun(888);
-#endif // STOP_WHEN_BELOW_MINTIMESTEP
+#endif
         dt = All.MinSizeTimestep;
     }
     
@@ -762,22 +928,17 @@ integertime get_timestep(int p,		/*!< particle index */
     if(ti_step<=1) ti_step=2;
 #endif
     
-    
     if(!(ti_step > 0 && ti_step < TIMEBASE))
     {
         printf("\nError: A timestep of size zero was assigned on the integer timeline, no here!!!\n"
                "We better stop.\n"
-               "Task=%d Part-ID=%llu dt=%g dtc=%g dtv=%g dtdis=%g tibase=%g ti_step=%d ac=%g xyz=(%g|%g|%g) tree=(%g|%g|%g)\n\n",
+               "Task=%d Part-ID=%llu dt=%g dtc=%g dtv=%g dtdis=%g tibase=%g ti_step=%lld ac=%g xyz=(%g|%g|%g) tree=(%g|%g|%g)\n\n",
                ThisTask, (unsigned long long) P[p].ID, dt, dt_courant, dt_divv, dt_displacement,
-               All.Timebase_interval, ti_step, ac,
-               P[p].Pos[0], P[p].Pos[1], P[p].Pos[2], P[p].GravAccel[0], P[p].GravAccel[1],
-               P[p].GravAccel[2]);
+               All.Timebase_interval, (long long) ti_step, ac, P[p].Pos[0], P[p].Pos[1], P[p].Pos[2], P[p].GravAccel[0], P[p].GravAccel[1], P[p].GravAccel[2]);
 #ifdef PMGRID
         printf("pm_force=(%g|%g|%g)\n", P[p].GravPM[0], P[p].GravPM[1], P[p].GravPM[2]);
 #endif
-        
-        fflush(stdout);
-        endrun(818);
+        fflush(stdout); endrun(818);
     }
     
     return ti_step;
@@ -842,6 +1003,8 @@ void find_dt_displacement_constraint(double hfac /*!<  should be  a^2*H(a)  */ )
 #endif
 #endif
         
+        if(ThisTask == 0)
+            printf("Global displacement time constraint computation: \n");
         for(type = 0; type < 6; type++)
         {
             if(count_sum[type] > 0)
@@ -871,7 +1034,7 @@ void find_dt_displacement_constraint(double hfac /*!<  should be  a^2*H(a)  */ )
 #endif
                 
                 if(ThisTask == 0)
-                    printf("type=%d  dmean=%g asmth=%g minmass=%g a=%g  sqrt(<p^2>)=%g  dlogmax=%g\n",
+                    printf(" ..type=%d  dmean=%g asmth=%g minmass=%g a=%g  sqrt(<p^2>)=%g  dlogmax=%g\n",
                            type, dmean, asmth, min_mass[type], All.Time, sqrt(v_sum[type] / count_sum[type]), dt);
                 
                 if(dt < dt_displacement)
@@ -880,7 +1043,7 @@ void find_dt_displacement_constraint(double hfac /*!<  should be  a^2*H(a)  */ )
         }
         
         if(ThisTask == 0)
-            printf("displacement time constraint: %g  (%g)\n", dt_displacement, All.MaxSizeTimestep);
+            printf(" ..global displacement time constraint: %g  (All.MaxSizeTimestep=%g)\n", dt_displacement, All.MaxSizeTimestep);
     }
 }
 
@@ -911,9 +1074,10 @@ int get_timestep_bin(integertime ti_step)
 
 #ifdef WAKEUP
 void process_wake_ups(void)
-{
-    int i, n, dt_bin;
-    int ti_next_for_bin, ti_next_kick, ti_next_kick_global, max_time_bin_active;
+{   
+    int i, n;
+    integertime dt_bin, ti_next_for_bin, ti_next_kick, ti_next_kick_global;
+    int max_time_bin_active;
     int bin, binold, prev, next;
     long long ntot;
     
@@ -938,11 +1102,9 @@ void process_wake_ups(void)
         }
     }
     
-    MPI_Allreduce(&ti_next_kick, &ti_next_kick_global, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+    MPI_Allreduce(&ti_next_kick, &ti_next_kick_global, 1, MPI_TYPE_TIME, MPI_MIN, MPI_COMM_WORLD);
     
-#ifndef IO_REDUCED_MODE
-    if(ThisTask == 0) printf("predicting next timestep: %g\n", (ti_next_kick_global - All.Ti_Current) * All.Timebase_interval);
-#endif
+    PRINT_STATUS("Predicting next timestep: %g", (ti_next_kick_global - All.Ti_Current) * All.Timebase_interval);
     max_time_bin_active = 0;
     /* get the highest bin, that is active next time */
     for(n = 0; n < TIMEBINS; n++)
@@ -964,84 +1126,88 @@ void process_wake_ups(void)
         }
     }
     n = 0;
+
+    MPI_Allreduce(&NeedToWakeupParticles_local, &NeedToWakeupParticles, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD); // if one process processes wakeups then they all should, just in case a woke particle gets swapped to another process before we get here
     
-    for(i = 0; i < NumPart; i++)
-    {
-#if !defined(ADAPTIVE_GRAVSOFT_FORALL)
-        if(P[i].Type != 0) {continue;} // only gas particles can be awakened
+    if(NeedToWakeupParticles){
+	for(i = 0; i < NumPart; i++)
+	{
+	    if(!PPPZ[i].wakeup)
+		continue;
+	
+#if !defined(AGS_HSML_CALCULATION_IS_ACTIVE)
+	    if(P[i].Type != 0) {continue;} // only gas particles can be awakened
 #endif
         
-        if(P[i].Mass <= 0)
-            continue;
+	    if(P[i].Mass <= 0)
+		continue;       
         
-        if(!PPPZ[i].wakeup)
-            continue;
+	    binold = P[i].TimeBin;
+	    if(TimeBinActive[binold])
+		continue;
         
-        binold = P[i].TimeBin;
-        if(TimeBinActive[binold])
-            continue;
+	    bin = max_time_bin_active < binold ? max_time_bin_active : binold;
         
-        bin = max_time_bin_active < binold ? max_time_bin_active : binold;
-        
-        if(bin != binold)
-        {
-            integertime dt_0 = P[i].TimeBin ? (((integertime) 1) << P[i].TimeBin) : 0;
-            integertime tstart = P[i].Ti_begstep + dt_0;
-            integertime t_2 = P[i].Ti_current;
-            if(t_2 > tstart) {tstart = t_2;}
-            integertime tend = All.Ti_Current;
+	    if(bin != binold)
+	    {
+		integertime dt_0 = P[i].TimeBin ? (((integertime) 1) << P[i].TimeBin) : 0;
+		integertime tstart = P[i].Ti_begstep + dt_0;
+		integertime t_2 = P[i].Ti_current;
+		if(t_2 > tstart) {tstart = t_2;}
+		integertime tend = All.Ti_Current;
 
-            TimeBinCount[binold]--;
-            if(P[i].Type == 0)
-                TimeBinCountSph[binold]--;
+		TimeBinCount[binold]--;
+		if(P[i].Type == 0)
+		    TimeBinCountSph[binold]--;
             
-            prev = PrevInTimeBin[i];
-            next = NextInTimeBin[i];
+		prev = PrevInTimeBin[i];
+		next = NextInTimeBin[i];
             
-            if(FirstInTimeBin[binold] == i)
-                FirstInTimeBin[binold] = next;
-            if(LastInTimeBin[binold] == i)
-                LastInTimeBin[binold] = prev;
-            if(prev >= 0)
-                NextInTimeBin[prev] = next;
-            if(next >= 0)
-                PrevInTimeBin[next] = prev;
+		if(FirstInTimeBin[binold] == i)
+		    FirstInTimeBin[binold] = next;
+		if(LastInTimeBin[binold] == i)
+		    LastInTimeBin[binold] = prev;
+		if(prev >= 0)
+		    NextInTimeBin[prev] = next;
+		if(next >= 0)
+		    PrevInTimeBin[next] = prev;
             
-            if(TimeBinCount[bin] > 0)
-            {
-                PrevInTimeBin[i] = LastInTimeBin[bin];
-                NextInTimeBin[LastInTimeBin[bin]] = i;
-                NextInTimeBin[i] = -1;
-                LastInTimeBin[bin] = i;
-            }
-            else
-            {
-                FirstInTimeBin[bin] = LastInTimeBin[bin] = i;
-                PrevInTimeBin[i] = NextInTimeBin[i] = -1;
-            }
-            TimeBinCount[bin]++;
-            if(P[i].Type == 0)
-                TimeBinCountSph[bin]++;
+		if(TimeBinCount[bin] > 0)
+		{
+		    PrevInTimeBin[i] = LastInTimeBin[bin];
+		    NextInTimeBin[LastInTimeBin[bin]] = i;
+		    NextInTimeBin[i] = -1;
+		    LastInTimeBin[bin] = i;
+		}
+		else
+		{
+		    FirstInTimeBin[bin] = LastInTimeBin[bin] = i;
+		    PrevInTimeBin[i] = NextInTimeBin[i] = -1;
+		}
+		TimeBinCount[bin]++;
+		if(P[i].Type == 0)
+		    TimeBinCountSph[bin]++;
             
-            P[i].TimeBin = bin;
+		P[i].TimeBin = bin;
             
-            if(TimeBinActive[bin])
-                NumForceUpdate++;
+		if(TimeBinActive[bin])
+		    NumForceUpdate++;
                         
-            n++;
+		n++;
 
-            /* reverse part of the last second-half kick this particle received 
-                (to correct it back to its new active time) */
-            if(tend < tstart)
-            {
-                do_the_kick(i, tstart, tend, P[i].Ti_current, 1);
-                set_predicted_sph_quantities_for_extra_physics(i);
-            }
-            P[i].Ti_begstep = All.Ti_Current;
-            P[i].dt_step = bin ? (((integertime) 1) << bin) : 0;
-            if(P[i].Ti_current < All.Ti_Current) {P[i].Ti_current=All.Ti_Current;}
+		/* reverse part of the last second-half kick this particle received 
+		   (to correct it back to its new active time) */
+		if(tend < tstart)
+		{
+		    do_the_kick(i, tstart, tend, P[i].Ti_current, 1);
+		    set_predicted_sph_quantities_for_extra_physics(i);
+		}
+		P[i].Ti_begstep = All.Ti_Current;
+		P[i].dt_step = bin ? (((integertime) 1) << bin) : 0;
+		if(P[i].Ti_current < All.Ti_Current) {P[i].Ti_current=All.Ti_Current;}
             
-        }
+	    }
+	}
     }
     
     sumup_large_ints(1, &n, &ntot);
@@ -1049,5 +1215,7 @@ void process_wake_ups(void)
     {
         if(ntot > 0) {printf("%d%09d particles woken up.\n", (int) (ntot / 1000000000), (int) (ntot % 1000000000));}
     }
+    NeedToWakeupParticles = 0;
+    NeedToWakeupParticles_local = 0;
 }
 #endif

@@ -7,10 +7,12 @@
 #include "../allvars.h"
 #include "../proto.h"
 #include "../kernel.h"
+#ifdef SUBFIND
+#include "../structure/subfind/subfind.h"
+#endif
 #ifdef PTHREADS_NUM_THREADS
 #include <pthread.h>
 #endif
-
 
 /*! \file forcetree.c
  *  \brief gravitational tree and code for Ewald correction
@@ -26,7 +28,7 @@
  */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * substantially (condensed, new feedback routines added,
  * some optimizatins, and new variable/memory conventions added)
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
@@ -38,14 +40,19 @@ static int last;
 
 /* some modules compute neighbor fluxes explicitly within the force-tree: in these cases, we need to
     take extra care about opening leaves to ensure possible neighbors are not missed, so defined a flag below for it */
-#if defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if (defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(SINGLE_STAR_SINK_DYNAMICS) || defined(GRAVITY_ACCURATE_FEWBODY_INTEGRATION))
 #define NEIGHBORS_MUST_BE_COMPUTED_EXPLICITLY_IN_FORCETREE
 #endif
+
+#define ADAPTIVE_GRAVSOFT_SYMMETRIZE_FORCE_BY_AVERAGING /* comment out to revert to behavior of taking 'greater' softening in pairwise kernel interactions with adaptive softenings enabled */
 
 /*! length of lock-up table for short-range force kernel in TreePM algorithm */
 #define NTAB 1000
 /*! variables for short-range lookup table */
 static float shortrange_table[NTAB], shortrange_table_potential[NTAB];
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+static float shortrange_table_tidal[NTAB];
+#endif
 /*! toggles after first tree-memory allocation, has only influence on log-files */
 static int first_flag = 0;
 
@@ -89,24 +96,31 @@ static double fac_intp;
 #endif
 
 
+#if defined(BOX_PERIODIC) && !defined(GRAVITY_NOT_PERIODIC) /* need to do box-wrapping, just refer to our standard box-wrapping macros */
+#define GRAVITY_NEAREST_XYZ(x,y,z,sign) NEAREST_XYZ(x,y,z,sign)
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_X(x,y,z,sign) NGB_PERIODIC_BOX_LONG_X(x,y,z,sign)
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_Y(x,y,z,sign) NGB_PERIODIC_BOX_LONG_Y(x,y,z,sign)
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_Z(x,y,z,sign) NGB_PERIODIC_BOX_LONG_Z(x,y,z,sign)
+#else /* either the box is not periodic, OR gravity is not, in either case no box-wrapping is needed */
+#define GRAVITY_NEAREST_XYZ(x,y,z,sign) /* this is an empty macro: nothing will happen to the variables input here */
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_X(x,y,z,sign) (fabs(x)) /* just return absolute values */
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_Y(x,y,z,sign) (fabs(y))
+#define GRAVITY_NGB_PERIODIC_BOX_LONG_Z(x,y,z,sign) (fabs(z))
+#endif
 
 /*! This function is a driver routine for constructing the gravitational
  *  oct-tree, which is done by calling a small number of other functions.
  */
 int force_treebuild(int npart, struct unbind_data *mp)
 {
+
     int flag;
-    
-#ifdef BH_CALC_DISTANCES
-    int i;
-    for(i = FirstActiveParticle; i >= 0; i = NextActiveParticle[i]) { P[i].min_dist_to_bh=P[i].min_xyz_to_bh[0]=P[i].min_xyz_to_bh[1]=P[i].min_xyz_to_bh[2]=1e37; }
-#endif
-    
     do
     {
         Numnodestree = force_treebuild_single(npart, mp);
-        
+
         MPI_Allreduce(&Numnodestree, &flag, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+
         if(flag == -1)
         {
             force_treefree();
@@ -123,7 +137,7 @@ int force_treebuild(int npart, struct unbind_data *mp)
         }
     }
     while(flag == -1);
-    
+
     force_flag_localnodes();
     
     force_exchange_pseudodata();
@@ -131,7 +145,7 @@ int force_treebuild(int npart, struct unbind_data *mp)
     force_treeupdate_pseudos(All.MaxPart);
     
     TimeOfLastTreeConstruction = All.Time;
-    
+
     return Numnodestree;
 }
 
@@ -148,7 +162,7 @@ int force_treebuild(int npart, struct unbind_data *mp)
  *  particles", i.e. multipole moments of top-level nodes that lie on
  *  different CPUs. If such a node needs to be opened, the corresponding
  *  particle must be exported to that CPU. The 'Extnodes' structure
- *  parallels that of 'Nodes'. Its information is only needed for the SPH
+ *  parallels that of 'Nodes'. Its information is only needed for the hydro
  *  part of the computation. (The data is split onto these two structures
  *  as a tuning measure.  If it is merged into 'Nodes' a somewhat bigger
  *  size of the nodes also for gravity would result, which would reduce
@@ -203,11 +217,6 @@ int force_treebuild_single(int npart, struct unbind_data *mp)
             i = mp[k].index;
         else
             i = k;
-        
-#ifdef NEUTRINOS
-        if(P[i].Type == 2)
-            continue;
-#endif
         
         rep = 0;
         
@@ -510,9 +519,29 @@ void force_update_node_recursive(int no, int sib, int father)
     MyFloat divVmax, divVel;
     MyFloat s[3], vs[3], mass;
     struct particle_data *pa;
-    
+
 #ifdef DM_SCALARFIELD_SCREENING
     MyFloat s_dm[3], vs_dm[3], mass_dm;
+#endif
+#ifdef RT_USE_GRAVTREE
+    MyFloat stellar_lum[N_RT_FREQ_BINS], sigma_eff=0; 
+#ifdef CHIMES_STELLAR_FLUXES 
+    double chimes_stellar_lum_G0[CHIMES_LOCAL_UV_NBINS]; 
+    double chimes_stellar_lum_ion[CHIMES_LOCAL_UV_NBINS]; 
+    for (j = 0; j < CHIMES_LOCAL_UV_NBINS; j++) 
+      {
+	chimes_stellar_lum_G0[j] = 0.0; 
+	chimes_stellar_lum_ion[j] = 0.0; 
+      }
+#endif 
+    for(j=0;j<N_RT_FREQ_BINS;j++) {stellar_lum[j]=0;}
+#ifdef RT_LEBRON
+    sigma_eff = 0.955 * All.UnitMass_in_g*All.HubbleParam / (All.UnitLength_in_cm*All.UnitLength_in_cm); // (should be in physical, not comoving units)
+#endif
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    MyFloat rt_source_lum_s[3];
+    MyFloat rt_source_lum_vs[3];
 #endif
     
     MyFloat maxsoft;
@@ -536,10 +565,25 @@ void force_update_node_recursive(int no, int sib, int father)
         
         last = no;
         
+#ifdef RT_USE_TREECOL_FOR_NH
+        MyFloat gasmass = 0;
+#endif            
+#ifdef RT_USE_GRAVTREE
+        for(j=0;j<N_RT_FREQ_BINS;j++) {stellar_lum[j]=0;}
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+        rt_source_lum_s[0] = rt_source_lum_vs[0] = 0;
+        rt_source_lum_s[1] = rt_source_lum_vs[1] = 0;
+        rt_source_lum_s[2] = rt_source_lum_vs[2] = 0;
+#endif
 #ifdef BH_CALC_DISTANCES
         MyFloat bh_mass=0;
         MyFloat bh_pos_times_mass[3]={0,0,0};   /* position of each black hole in the node times its mass; divide by total mass at the end to get COM */
-#endif
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+        MyFloat bh_mom[3] = {0,0,0};
+        int N_BH = 0;
+#endif	
+#endif	
 #ifdef DM_SCALARFIELD_SCREENING
         mass_dm = 0;
         s_dm[0] = vs_dm[0] = 0;
@@ -593,11 +637,39 @@ void force_update_node_recursive(int no, int sib, int father)
                         vs[0] += (Nodes[p].u.d.mass * Extnodes[p].vs[0]);
                         vs[1] += (Nodes[p].u.d.mass * Extnodes[p].vs[1]);
                         vs[2] += (Nodes[p].u.d.mass * Extnodes[p].vs[2]);
+#ifdef RT_USE_TREECOL_FOR_NH
+                        gasmass += Nodes[p].gasmass;
+#endif			    
+#ifdef RT_USE_GRAVTREE
+                        for(k=0;k<N_RT_FREQ_BINS;k++) {stellar_lum[k] += (Nodes[p].stellar_lum[k]);}
+#ifdef CHIMES_STELLAR_FLUXES 
+                        for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++)
+                        {
+                            chimes_stellar_lum_G0[k] += Nodes[p].chimes_stellar_lum_G0[k];
+                            chimes_stellar_lum_ion[k] += Nodes[p].chimes_stellar_lum_ion[k];
+                        }
+#endif
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+                        double l_tot=0; for(k=0;k<N_RT_FREQ_BINS;k++) {l_tot += (Nodes[p].stellar_lum[k]);}
+                        rt_source_lum_s[0] += (l_tot * Nodes[p].rt_source_lum_s[0]);
+                        rt_source_lum_s[1] += (l_tot * Nodes[p].rt_source_lum_s[1]);
+                        rt_source_lum_s[2] += (l_tot * Nodes[p].rt_source_lum_s[2]);
+                        rt_source_lum_vs[0] += (l_tot * Extnodes[p].rt_source_lum_vs[0]);
+                        rt_source_lum_vs[1] += (l_tot * Extnodes[p].rt_source_lum_vs[1]);
+                        rt_source_lum_vs[2] += (l_tot * Extnodes[p].rt_source_lum_vs[2]);
+#endif
 #ifdef BH_CALC_DISTANCES
                         bh_mass += Nodes[p].bh_mass;
                         bh_pos_times_mass[0] += Nodes[p].bh_pos[0] * Nodes[p].bh_mass;
                         bh_pos_times_mass[1] += Nodes[p].bh_pos[1] * Nodes[p].bh_mass;
                         bh_pos_times_mass[2] += Nodes[p].bh_pos[2] * Nodes[p].bh_mass;
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+                        bh_mom[0] += Nodes[p].bh_vel[0] * Nodes[p].bh_mass;
+                        bh_mom[1] += Nodes[p].bh_vel[1] * Nodes[p].bh_mass;
+                        bh_mom[2] += Nodes[p].bh_vel[2] * Nodes[p].bh_mass;
+                        N_BH += Nodes[p].N_BH;
+#endif
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
                         mass_dm += (Nodes[p].mass_dm);
@@ -643,7 +715,38 @@ void force_update_node_recursive(int no, int sib, int father)
                     vs[0] += (pa->Mass * pa->Vel[0]);
                     vs[1] += (pa->Mass * pa->Vel[1]);
                     vs[2] += (pa->Mass * pa->Vel[2]);
-                    
+#ifdef RT_USE_TREECOL_FOR_NH
+                    if(pa->Type == 0) gasmass += pa->Mass;
+#endif		    
+#ifdef RT_USE_GRAVTREE
+                    double lum[N_RT_FREQ_BINS];
+#ifdef CHIMES_STELLAR_FLUXES 
+                    double chimes_lum_G0[CHIMES_LOCAL_UV_NBINS];
+                    double chimes_lum_ion[CHIMES_LOCAL_UV_NBINS];
+                    int active_check = rt_get_source_luminosity(p,sigma_eff,lum,chimes_lum_G0, chimes_lum_ion);
+#else 
+                    int active_check = rt_get_source_luminosity(p,sigma_eff,lum);
+#endif 
+                    if(active_check)
+                    {
+                        double l_sum = 0; for(k=0;k<N_RT_FREQ_BINS;k++) {stellar_lum[k] += lum[k]; l_sum += lum[k];}
+#ifdef CHIMES_STELLAR_FLUXES 
+			for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++) 
+			  {
+			    chimes_stellar_lum_G0[k] += chimes_lum_G0[k]; 
+			    chimes_stellar_lum_ion[k] += chimes_lum_ion[k]; 
+			  }
+#endif 
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+                        rt_source_lum_s[0] += (l_sum * pa->Pos[0]);
+                        rt_source_lum_s[1] += (l_sum * pa->Pos[1]);
+                        rt_source_lum_s[2] += (l_sum * pa->Pos[2]);
+                        rt_source_lum_vs[0] += (l_sum * pa->Vel[0]);
+                        rt_source_lum_vs[1] += (l_sum * pa->Vel[1]);
+                        rt_source_lum_vs[2] += (l_sum * pa->Vel[2]);
+#endif
+                    }
+#endif
                     
                     
                     
@@ -654,6 +757,11 @@ void force_update_node_recursive(int no, int sib, int father)
                         bh_pos_times_mass[0] += pa->Pos[0] * pa->Mass;  /* positition times mass; divide by total mass later */
                         bh_pos_times_mass[1] += pa->Pos[1] * pa->Mass;
                         bh_pos_times_mass[2] += pa->Pos[2] * pa->Mass;
+#ifdef SINGLE_STAR_TIMESTEPPING
+                        bh_mom[0] += pa->Vel[0] * pa->Mass;
+                        bh_mom[1] += pa->Vel[1] * pa->Mass;
+                        bh_mom[2] += pa->Vel[2] * pa->Mass;
+#endif
                     }
 #endif
                     
@@ -686,24 +794,21 @@ void force_update_node_recursive(int no, int sib, int father)
                     
                     /* update of the maximum gravitational softening  */
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-                    if(PPP[p].AGS_Hsml > maxsoft)
-                        maxsoft = PPP[p].AGS_Hsml;
+                    if(PPP[p].AGS_Hsml > maxsoft) {maxsoft = PPP[p].AGS_Hsml;}
 #else
 #ifndef ADAPTIVE_GRAVSOFT_FORGAS
-                    if(All.ForceSoftening[pa->Type] > maxsoft)
-                        maxsoft = All.ForceSoftening[pa->Type];
+                    if(All.ForceSoftening[pa->Type] > maxsoft) {maxsoft = All.ForceSoftening[pa->Type];}
 #else
                     if(pa->Type == 0)
                     {
-                        if(PPP[p].Hsml > maxsoft)
-                            maxsoft = PPP[p].Hsml;
-                    }
-                    else
-                    {
-                        if(All.ForceSoftening[pa->Type] > maxsoft)
-                            maxsoft = All.ForceSoftening[pa->Type];
+                        if(PPP[p].Hsml > maxsoft) {maxsoft = PPP[p].Hsml;}
+                    } else {
+                        if(All.ForceSoftening[pa->Type] > maxsoft) {maxsoft = All.ForceSoftening[pa->Type];}
                     }
 #endif
+#endif
+#ifdef SINGLE_STAR_SINK_DYNAMICS
+                    if(pa->Type == 5) if (PPP[p].Hsml > maxsoft) maxsoft = PPP[p].Hsml;
 #endif
                 }
             }
@@ -729,6 +834,27 @@ void force_update_node_recursive(int no, int sib, int father)
             vs[2] = 0;
         }
         
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+        double l_tot=0; for(k=0;k<N_RT_FREQ_BINS;k++) {l_tot += stellar_lum[k];}
+        if(l_tot)
+        {
+            rt_source_lum_s[0] /= l_tot;
+            rt_source_lum_s[1] /= l_tot;
+            rt_source_lum_s[2] /= l_tot;
+            rt_source_lum_vs[0] /= l_tot;
+            rt_source_lum_vs[1] /= l_tot;
+            rt_source_lum_vs[2] /= l_tot;
+        }
+        else
+        {
+            rt_source_lum_s[0] = Nodes[no].center[0];
+            rt_source_lum_s[1] = Nodes[no].center[1];
+            rt_source_lum_s[2] = Nodes[no].center[2];
+            rt_source_lum_vs[0] = 0;
+            rt_source_lum_vs[1] = 0;
+            rt_source_lum_vs[2] = 0;
+        }
+#endif
 #ifdef DM_SCALARFIELD_SCREENING
         if(mass_dm)
         {
@@ -757,6 +883,30 @@ void force_update_node_recursive(int no, int sib, int father)
         Nodes[no].u.d.s[1] = s[1];
         Nodes[no].u.d.s[2] = s[2];
         Nodes[no].GravCost = 0;
+#ifdef RT_USE_TREECOL_FOR_NH
+        Nodes[no].gasmass = gasmass;
+#endif	
+#ifdef RT_USE_GRAVTREE
+        for(k=0;k<N_RT_FREQ_BINS;k++) {Nodes[no].stellar_lum[k] = stellar_lum[k];}
+#ifdef CHIMES_STELLAR_FLUXES 
+        for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++)
+        {
+            Nodes[no].chimes_stellar_lum_G0[k] = chimes_stellar_lum_G0[k];
+            Nodes[no].chimes_stellar_lum_ion[k] = chimes_stellar_lum_ion[k];
+        }
+#endif
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+        Nodes[no].rt_source_lum_s[0] = rt_source_lum_s[0];
+        Nodes[no].rt_source_lum_s[1] = rt_source_lum_s[1];
+        Nodes[no].rt_source_lum_s[2] = rt_source_lum_s[2];
+        Extnodes[no].rt_source_lum_vs[0] = rt_source_lum_vs[0];
+        Extnodes[no].rt_source_lum_vs[1] = rt_source_lum_vs[1];
+        Extnodes[no].rt_source_lum_vs[2] = rt_source_lum_vs[2];
+        Extnodes[no].rt_source_lum_dp[0] = 0;
+        Extnodes[no].rt_source_lum_dp[1] = 0;
+        Extnodes[no].rt_source_lum_dp[2] = 0;
+#endif
 #ifdef BH_CALC_DISTANCES
         Nodes[no].bh_mass = bh_mass;
         if(bh_mass > 0)
@@ -764,6 +914,12 @@ void force_update_node_recursive(int no, int sib, int father)
                 Nodes[no].bh_pos[0] = bh_pos_times_mass[0] / bh_mass;  /* weighted position is sum(pos*mass)/sum(mass) */
                 Nodes[no].bh_pos[1] = bh_pos_times_mass[1] / bh_mass;
                 Nodes[no].bh_pos[2] = bh_pos_times_mass[2] / bh_mass;
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+                Nodes[no].bh_vel[0] = bh_mom[0] / bh_mass;
+                Nodes[no].bh_vel[1] = bh_mom[1] / bh_mass;
+                Nodes[no].bh_vel[2] = bh_mom[2] / bh_mass;
+                Nodes[no].N_BH = N_BH;
+#endif
             }
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
@@ -845,9 +1001,24 @@ void force_exchange_pseudodata(void)
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
         MyFloat maxsoft;
 #endif
+#ifdef RT_USE_GRAVTREE
+        MyFloat stellar_lum[N_RT_FREQ_BINS];
+#ifdef CHIMES_STELLAR_FLUXES 
+        double chimes_stellar_lum_G0[CHIMES_LOCAL_UV_NBINS]; 
+        double chimes_stellar_lum_ion[CHIMES_LOCAL_UV_NBINS]; 
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+        MyFloat rt_source_lum_s[3];
+        MyFloat rt_source_lum_vs[3];
+#endif
 #ifdef BH_CALC_DISTANCES
         MyFloat bh_mass;
         MyFloat bh_pos[3];
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+        MyFloat bh_vel[3];
+        int N_BH;
+#endif      
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
         MyFloat s_dm[3];
@@ -894,11 +1065,35 @@ void force_exchange_pseudodata(void)
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
             DomainMoment[i].maxsoft = Nodes[no].maxsoft;
 #endif
+#ifdef RT_USE_GRAVTREE
+            int k; for(k=0;k<N_RT_FREQ_BINS;k++) {DomainMoment[i].stellar_lum[k] = Nodes[no].stellar_lum[k];}
+#ifdef CHIMES_STELLAR_FLUXES 
+	    for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++) 
+	      {
+		DomainMoment[i].chimes_stellar_lum_G0[k] = Nodes[no].chimes_stellar_lum_G0[k]; 
+		DomainMoment[i].chimes_stellar_lum_ion[k] = Nodes[no].chimes_stellar_lum_ion[k]; 
+	      }
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+            DomainMoment[i].rt_source_lum_s[0] = Nodes[no].rt_source_lum_s[0];
+            DomainMoment[i].rt_source_lum_s[1] = Nodes[no].rt_source_lum_s[1];
+            DomainMoment[i].rt_source_lum_s[2] = Nodes[no].rt_source_lum_s[2];
+            DomainMoment[i].rt_source_lum_vs[0] = Extnodes[no].rt_source_lum_vs[0];
+            DomainMoment[i].rt_source_lum_vs[1] = Extnodes[no].rt_source_lum_vs[1];
+            DomainMoment[i].rt_source_lum_vs[2] = Extnodes[no].rt_source_lum_vs[2];
+#endif
 #ifdef BH_CALC_DISTANCES
             DomainMoment[i].bh_mass = Nodes[no].bh_mass;
             DomainMoment[i].bh_pos[0] = Nodes[no].bh_pos[0];
             DomainMoment[i].bh_pos[1] = Nodes[no].bh_pos[1];
             DomainMoment[i].bh_pos[2] = Nodes[no].bh_pos[2];
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+            DomainMoment[i].bh_vel[0] = Nodes[no].bh_vel[0];
+            DomainMoment[i].bh_vel[1] = Nodes[no].bh_vel[1];
+            DomainMoment[i].bh_vel[2] = Nodes[no].bh_vel[2];
+            DomainMoment[i].N_BH = Nodes[no].N_BH;	    
+#endif
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
             DomainMoment[i].s_dm[0] = Nodes[no].s_dm[0];
@@ -959,11 +1154,35 @@ void force_exchange_pseudodata(void)
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
                     Nodes[no].maxsoft = DomainMoment[i].maxsoft;
 #endif
+#ifdef RT_USE_GRAVTREE
+                    int k; for(k=0;k<N_RT_FREQ_BINS;k++) {Nodes[no].stellar_lum[k] = DomainMoment[i].stellar_lum[k];}
+#ifdef CHIMES_STELLAR_FLUXES 
+		    for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++) 
+		      {
+			Nodes[no].chimes_stellar_lum_G0[k] = DomainMoment[i].chimes_stellar_lum_G0[k]; 
+			Nodes[no].chimes_stellar_lum_ion[k] = DomainMoment[i].chimes_stellar_lum_ion[k]; 
+		      }
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+                    Nodes[no].rt_source_lum_s[0] = DomainMoment[i].rt_source_lum_s[0];
+                    Nodes[no].rt_source_lum_s[1] = DomainMoment[i].rt_source_lum_s[1];
+                    Nodes[no].rt_source_lum_s[2] = DomainMoment[i].rt_source_lum_s[2];
+                    Extnodes[no].rt_source_lum_vs[0] = DomainMoment[i].rt_source_lum_vs[0];
+                    Extnodes[no].rt_source_lum_vs[1] = DomainMoment[i].rt_source_lum_vs[1];
+                    Extnodes[no].rt_source_lum_vs[2] = DomainMoment[i].rt_source_lum_vs[2];
+#endif
 #ifdef BH_CALC_DISTANCES
                     Nodes[no].bh_mass = DomainMoment[i].bh_mass;
                     Nodes[no].bh_pos[0] = DomainMoment[i].bh_pos[0];
                     Nodes[no].bh_pos[1] = DomainMoment[i].bh_pos[1];
                     Nodes[no].bh_pos[2] = DomainMoment[i].bh_pos[2];
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+                    Nodes[no].bh_vel[0] = DomainMoment[i].bh_vel[0];
+                    Nodes[no].bh_vel[1] = DomainMoment[i].bh_vel[1];
+                    Nodes[no].bh_vel[2] = DomainMoment[i].bh_vel[2];
+                    Nodes[no].N_BH = DomainMoment[i].N_BH;
+#endif
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
                     Nodes[no].s_dm[0] = DomainMoment[i].s_dm[0];
@@ -990,16 +1209,47 @@ void force_treeupdate_pseudos(int no)
     MyFloat hmax, vmax;
     MyFloat divVmax;
     MyFloat s[3], vs[3], mass;
-    
+
+#ifdef RT_USE_GRAVTREE
+    MyFloat stellar_lum[N_RT_FREQ_BINS];
+#ifdef CHIMES_STELLAR_FLUXES 
+    double chimes_stellar_lum_G0[CHIMES_LOCAL_UV_NBINS]; 
+    double chimes_stellar_lum_ion[CHIMES_LOCAL_UV_NBINS]; 
+    for (j = 0; j < CHIMES_LOCAL_UV_NBINS; j++) 
+      {
+	chimes_stellar_lum_G0[j] = 0.0; 
+	chimes_stellar_lum_ion[j] = 0.0; 
+      } 
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    MyFloat rt_source_lum_s[3];
+    MyFloat rt_source_lum_vs[3];
+#endif
 #ifdef DM_SCALARFIELD_SCREENING
     MyFloat s_dm[3], vs_dm[3], mass_dm;
 #endif
     
     MyFloat maxsoft;
     
+#ifdef RT_USE_GRAVTREE
+    for(j=0;j<N_RT_FREQ_BINS;j++) {stellar_lum[j]=0;}
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    rt_source_lum_s[0] = 0;
+    rt_source_lum_s[1] = 0;
+    rt_source_lum_s[2] = 0;
+    rt_source_lum_vs[0] = 0;
+    rt_source_lum_vs[1] = 0;
+    rt_source_lum_vs[2] = 0;
+#endif
 #ifdef BH_CALC_DISTANCES
     MyFloat bh_mass=0;
     MyFloat bh_pos_times_mass[3]={0,0,0};
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+    MyFloat bh_mom[3] = {0,0,0};
+    int N_BH = 0;
+#endif   
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
     mass_dm = 0;
@@ -1007,6 +1257,9 @@ void force_treeupdate_pseudos(int no)
     s_dm[1] = vs_dm[1] = 0;
     s_dm[2] = vs_dm[2] = 0;
 #endif
+#ifdef RT_USE_TREECOL_FOR_NH
+    MyFloat gasmass = 0;
+#endif    
     mass = 0;
     s[0] = 0;
     s[1] = 0;
@@ -1033,11 +1286,36 @@ void force_treeupdate_pseudos(int no)
             s[0] += (Nodes[p].u.d.mass * Nodes[p].u.d.s[0]);
             s[1] += (Nodes[p].u.d.mass * Nodes[p].u.d.s[1]);
             s[2] += (Nodes[p].u.d.mass * Nodes[p].u.d.s[2]);
+#ifdef RT_USE_GRAVTREE
+            int k; for(k=0;k<N_RT_FREQ_BINS;k++) {stellar_lum[k] += (Nodes[p].stellar_lum[k]);}
+#ifdef CHIMES_STELLAR_FLUXES 
+	    for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++) 
+	      {
+		chimes_stellar_lum_G0[k] += Nodes[p].chimes_stellar_lum_G0[k]; 
+		chimes_stellar_lum_ion[k] += Nodes[p].chimes_stellar_lum_ion[k]; 
+	      }
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+            double l_tot=0; for(k=0;k<N_RT_FREQ_BINS;k++) {l_tot += (Nodes[p].stellar_lum[k]);}
+            rt_source_lum_s[0] += (l_tot * Nodes[p].rt_source_lum_s[0]);
+            rt_source_lum_s[1] += (l_tot * Nodes[p].rt_source_lum_s[1]);
+            rt_source_lum_s[2] += (l_tot * Nodes[p].rt_source_lum_s[2]);
+            rt_source_lum_vs[0] += (l_tot * Extnodes[p].rt_source_lum_vs[0]);
+            rt_source_lum_vs[1] += (l_tot * Extnodes[p].rt_source_lum_vs[1]);
+            rt_source_lum_vs[2] += (l_tot * Extnodes[p].rt_source_lum_vs[2]);
+#endif
 #ifdef BH_CALC_DISTANCES
             bh_mass += Nodes[p].bh_mass;
             bh_pos_times_mass[0] += Nodes[p].bh_pos[0] * Nodes[p].bh_mass;
             bh_pos_times_mass[1] += Nodes[p].bh_pos[1] * Nodes[p].bh_mass;
             bh_pos_times_mass[2] += Nodes[p].bh_pos[2] * Nodes[p].bh_mass;
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+            bh_mom[0] += Nodes[p].bh_vel[0] * Nodes[p].bh_mass;
+            bh_mom[1] += Nodes[p].bh_vel[1] * Nodes[p].bh_mass;
+            bh_mom[2] += Nodes[p].bh_vel[2] * Nodes[p].bh_mass;
+            N_BH += Nodes[p].N_BH;
+#endif
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
             mass_dm += (Nodes[p].mass_dm);
@@ -1095,6 +1373,27 @@ void force_treeupdate_pseudos(int no)
         vs[2] = 0;
     }
     
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    double l_tot=0; int kfreq; for(kfreq=0;kfreq<N_RT_FREQ_BINS;kfreq++) {l_tot += stellar_lum[kfreq];}
+    if(l_tot)
+    {
+        rt_source_lum_s[0] /= l_tot;
+        rt_source_lum_s[1] /= l_tot;
+        rt_source_lum_s[2] /= l_tot;
+        rt_source_lum_vs[0] /= l_tot;
+        rt_source_lum_vs[1] /= l_tot;
+        rt_source_lum_vs[2] /= l_tot;
+    }
+    else
+    {
+        rt_source_lum_s[0] = Nodes[no].center[0];
+        rt_source_lum_s[1] = Nodes[no].center[1];
+        rt_source_lum_s[2] = Nodes[no].center[2];
+        rt_source_lum_vs[0] = 0;
+        rt_source_lum_vs[1] = 0;
+        rt_source_lum_vs[2] = 0;
+    }
+#endif
 #ifdef DM_SCALARFIELD_SCREENING
     if(mass_dm)
     {
@@ -1124,6 +1423,24 @@ void force_treeupdate_pseudos(int no)
     Extnodes[no].vs[1] = vs[1];
     Extnodes[no].vs[2] = vs[2];
     Nodes[no].u.d.mass = mass;
+#ifdef RT_USE_GRAVTREE
+    int k; for(k=0;k<N_RT_FREQ_BINS;k++) {Nodes[no].stellar_lum[k] = stellar_lum[k];}
+#ifdef CHIMES_STELLAR_FLUXES 
+    for (k = 0; k < CHIMES_LOCAL_UV_NBINS; k++) 
+      { 
+	Nodes[no].chimes_stellar_lum_G0[k] = chimes_stellar_lum_G0[k]; 
+	Nodes[no].chimes_stellar_lum_ion[k] = chimes_stellar_lum_ion[k]; 
+      } 
+#endif 
+#endif
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    Nodes[no].rt_source_lum_s[0] = rt_source_lum_s[0];
+    Nodes[no].rt_source_lum_s[1] = rt_source_lum_s[1];
+    Nodes[no].rt_source_lum_s[2] = rt_source_lum_s[2];
+    Extnodes[no].rt_source_lum_vs[0] = rt_source_lum_vs[0];
+    Extnodes[no].rt_source_lum_vs[1] = rt_source_lum_vs[1];
+    Extnodes[no].rt_source_lum_vs[2] = rt_source_lum_vs[2];
+#endif
 #ifdef BH_CALC_DISTANCES
     Nodes[no].bh_mass = bh_mass;
     if(bh_mass > 0)
@@ -1131,6 +1448,12 @@ void force_treeupdate_pseudos(int no)
             Nodes[no].bh_pos[0] = bh_pos_times_mass[0] / bh_mass;
             Nodes[no].bh_pos[1] = bh_pos_times_mass[1] / bh_mass;
             Nodes[no].bh_pos[2] = bh_pos_times_mass[2] / bh_mass;
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(SINGLE_STAR_FIND_BINARIES)
+            Nodes[no].bh_vel[0] = bh_mom[0] / bh_mass;
+            Nodes[no].bh_vel[1] = bh_mom[1] / bh_mass;
+            Nodes[no].bh_vel[2] = bh_mom[2] / bh_mass;
+            Nodes[no].N_BH = N_BH;
+#endif
         }
 #endif
 #ifdef DM_SCALARFIELD_SCREENING
@@ -1262,11 +1585,23 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
 {
     struct NODE *nop = 0;
     int no, nodesinlist, ptype, ninteractions, nexp, task, listindex = 0;
-    double r2, dx, dy, dz, mass, r, fac, u, h, h_inv, h3_inv;
+    double r2, dx, dy, dz, mass, r, fac, u, h, h_inv, h3_inv, xtmp;
+#ifdef RT_USE_TREECOL_FOR_NH
+    double gasmass, angular_bin_size = 4*M_PI / RT_USE_TREECOL_FOR_NH, treecol_angular_bins[RT_USE_TREECOL_FOR_NH] = {0};
+
+#endif    
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+    double dvx, dvy, dvz;
+    double jerk[3] = {0,0,0};
+#endif    
     double pos_x, pos_y, pos_z, aold;
+
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(COMPUTE_JERK_IN_GRAVTREE)
+    double vel_x, vel_y, vel_z;
+#endif    
 #ifdef PMGRID
     int tabindex;
-    double eff_dist, rcut, asmth, asmthfac, rcut2, dist, xtmp;
+    double eff_dist, rcut, asmth, asmthfac, rcut2, dist;
     dist = 0;
 #endif
     MyLongDouble acc_x, acc_y, acc_z;
@@ -1276,22 +1611,49 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
     int maxNodes = MaxNodes;
     integertime ti_Current = All.Ti_Current;
     double errTol2 = All.ErrTolTheta * All.ErrTolTheta;
-    
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+    int i1, i2; double fac2_tidal, fac_tidal; MyDouble tidal_tensorps[3][3];
+#endif    
 #if defined(REDUCE_TREEWALK_BRANCHING) && defined(PMGRID)
     double dxx, dyy, dzz, pdxx, pdyy, pdzz;
 #endif
-    
+#ifdef RT_USE_GRAVTREE
+    double mass_stellarlum[N_RT_FREQ_BINS];
+    int k_freq; for(k_freq=0;k_freq<N_RT_FREQ_BINS;k_freq++) {mass_stellarlum[k_freq]=0;}
+#ifdef CHIMES_STELLAR_FLUXES 
+    double chimes_mass_stellarlum_G0[CHIMES_LOCAL_UV_NBINS]; 
+    double chimes_mass_stellarlum_ion[CHIMES_LOCAL_UV_NBINS]; 
+    for (k_freq = 0; k_freq < CHIMES_LOCAL_UV_NBINS; k_freq++) 
+      {
+	chimes_mass_stellarlum_G0[k_freq] = 0.0; 
+	chimes_mass_stellarlum_ion[k_freq] = 0.0; 
+      }
+#endif
+    double dx_stellarlum=0, dy_stellarlum=0, dz_stellarlum=0, sigma_eff=0;
+    int valid_gas_particle_for_rt = 0;
+#ifdef RT_OTVET
+    double RT_ET[N_RT_FREQ_BINS][6]={{0}};
+#endif
+#endif
     
 #ifdef BH_CALC_DISTANCES
     double min_dist_to_bh2=1.e37;
     double min_xyz_to_bh[3]={1.e37,1.e37,1.e37};
+#ifdef SINGLE_STAR_FIND_BINARIES
+    double min_bh_t_orbital=MAX_REAL_NUMBER, comp_dx[3], comp_dv[3], comp_Mass;
+#endif    
+#ifdef SINGLE_STAR_TIMESTEPPING
+    double min_bh_approach_time = MAX_REAL_NUMBER;
+    double min_bh_freefall_time = MAX_REAL_NUMBER;
+    double min_bh_periastron = MAX_REAL_NUMBER;
+#endif    
 #endif
     
     
 #ifdef DM_SCALARFIELD_SCREENING
     double dx_dm = 0, dy_dm = 0, dz_dm = 0, mass_dm = 0;
 #endif
-#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(RT_USE_GRAVTREE)
     double soft=0, pmass;
 #if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
     double h_p_inv=0, h_p3_inv=0, u_p=0, zeta, zeta_sec=0;
@@ -1302,6 +1664,9 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
     double facpot;
     MyLongDouble pot;
     pot = 0;
+#endif
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+    for(i1 = 0; i1 < 3; i1++) {for(i2 = 0; i2 < 3; i2++) {tidal_tensorps[i1][i2] = 0.0;}}
 #endif
     
     acc_x = 0;
@@ -1319,39 +1684,37 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         endrun(444);
     }
 #endif
-    
+
     if(mode == 0)
     {
         pos_x = P[target].Pos[0];
         pos_y = P[target].Pos[1];
         pos_z = P[target].Pos[2];
         ptype = P[target].Type;
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
+
+#if defined(RT_USE_GRAVTREE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
         pmass = P[target].Mass;
 #endif
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(COMPUTE_JERK_IN_GRAVTREE)
+        vel_x = P[target].Vel[0];
+        vel_y = P[target].Vel[1];
+        vel_z = P[target].Vel[2];
+#endif
         aold = All.ErrTolForceAcc * P[target].OldAcc;
-#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(RT_USE_GRAVTREE) || defined(ADAPTIVE_GRAVSOFT_FORALL)
         soft = All.ForceSoftening[ptype];
 #endif
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS)
         if((ptype == 0) && (PPP[target].Hsml>All.ForceSoftening[ptype]))
         {
-            soft = PPP[target].Hsml;
-            zeta = PPPZ[target].AGS_zeta;
+            soft = PPP[target].Hsml; zeta = PPPZ[target].AGS_zeta;
         } else {
-            soft = All.ForceSoftening[ptype];
-            zeta = 0;
+            soft = All.ForceSoftening[ptype]; zeta = 0;
         }
 #endif
 #if defined(ADAPTIVE_GRAVSOFT_FORALL)
-        if(PPP[target].AGS_Hsml > All.ForceSoftening[ptype])
-        {
-            soft = PPP[target].AGS_Hsml;
-            zeta = PPPZ[target].AGS_zeta;
-        } else {
-            soft = All.ForceSoftening[ptype];
-            zeta = 0;
-        }
+        soft = PPP[target].AGS_Hsml;
+        zeta = PPPZ[target].AGS_zeta;
 #endif
 #if defined(PMGRID) && defined(PM_PLACEHIGHRESREGION)
         if(pmforce_is_particle_high_res(ptype, P[target].Pos))
@@ -1366,12 +1729,17 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         pos_x = GravDataGet[target].Pos[0];
         pos_y = GravDataGet[target].Pos[1];
         pos_z = GravDataGet[target].Pos[2];
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
+#if defined(RT_USE_GRAVTREE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
         pmass = GravDataGet[target].Mass;
+#endif
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(COMPUTE_JERK_IN_GRAVTREE)
+        vel_x = GravDataGet[target].Vel[0];
+        vel_y = GravDataGet[target].Vel[1];
+        vel_z = GravDataGet[target].Vel[2];
 #endif
         ptype = GravDataGet[target].Type;
         aold = All.ErrTolForceAcc * GravDataGet[target].OldAcc;
-#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(RT_USE_GRAVTREE)
         soft = GravDataGet[target].Soft;
 #if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
         zeta = GravDataGet[target].AGS_zeta;
@@ -1385,13 +1753,12 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         }
 #endif
     }
-    
 #if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
     /* quick check if particle has mass: if not, we won't deal with it */
     if(pmass<=0) return 0;
     int AGS_kernel_shared_BITFLAG = ags_gravity_kernel_shared_BITFLAG(ptype); // determine allowed particle types for correction terms for adaptive gravitational softening terms
     int j0_sec_for_ags = -1;
-#endif
+#endif   
 #ifdef PMGRID
     rcut2 = rcut * rcut;
     asmthfac = 0.5 / asmth * (NTAB / 3.0);
@@ -1399,7 +1766,7 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
     
 
 #ifdef NEIGHBORS_MUST_BE_COMPUTED_EXPLICITLY_IN_FORCETREE
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
     double targeth_si = soft;
 #else
     double targeth_si = All.ForceSoftening[ptype];
@@ -1407,13 +1774,13 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
 #endif
 
     
-
+    
     
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
     h=soft;
 #else
-    if(ptype==0) h=soft; else h=All.ForceSoftening[ptype];
+    if(ptype==0) {h=soft;} else {h=All.ForceSoftening[ptype];}
 #endif
     h_inv = 1.0 / h;
     h3_inv = h_inv * h_inv * h_inv;
@@ -1421,8 +1788,21 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
     
     
     
-    
-    
+#ifdef RT_USE_GRAVTREE
+    if(ptype==0) {if((soft>0)&&(pmass>0)) {valid_gas_particle_for_rt = 1;}}
+#ifdef RT_LEBRON
+    double fac_stellum[N_RT_FREQ_BINS],fac_stellum_0=0;
+    if(valid_gas_particle_for_rt)
+    {
+        double sigma_particle =  pmass / (soft*soft) * pow( (float)All.DesNumNgb, 0.66 ) * All.cf_a2inv;
+        fac_stellum_0 = - 1.15 * All.PhotonMomentum_Coupled_Fraction * (1.626e-11 / sigma_particle) /
+            (All.G * All.UnitVelocity_in_cm_per_s * All.HubbleParam / All.UnitTime_in_s);
+        sigma_eff = 0.955 * All.UnitMass_in_g*All.HubbleParam / (All.UnitLength_in_cm*All.UnitLength_in_cm); // (should be in -physical-, not comoving units now) //
+        double sigma_eff_abs = 0.333 * 0.955 * sigma_particle; // (physical units) *(Z/Zsolar) for metal-dept
+        int kf; for(kf=0;kf<N_RT_FREQ_BINS;kf++) {fac_stellum[kf] = 1 - exp(-rt_kappa(0,kf)*sigma_eff_abs);}
+    }
+#endif
+#endif
     
     
     if(mode == 0)
@@ -1435,7 +1815,7 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         no = GravDataGet[target].NodeList[0];
         no = Nodes[no].u.d.nextnode;	/* open it */
     }
-    
+
     while(no >= 0)
     {
         while(no >= 0)
@@ -1452,22 +1832,25 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                     drift_particle(no, ti_Current);
                     UNLOCK_PARTNODEDRIFT;
                 }
-                
                 dx = P[no].Pos[0] - pos_x;
                 dy = P[no].Pos[1] - pos_y;
                 dz = P[no].Pos[2] - pos_z;
-#ifdef BOX_PERIODIC
-                NEAREST_XYZ(dx,dy,dz,-1);
-#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+                dvx = P[no].Vel[0] - vel_x;
+                dvy = P[no].Vel[1] - vel_y;
+                dvz = P[no].Vel[2] - vel_z;
+#endif		
+                GRAVITY_NEAREST_XYZ(dx,dy,dz,-1);
                 r2 = dx * dx + dy * dy + dz * dz;
-                
                 mass = P[no].Mass;
-
+#ifdef RT_USE_TREECOL_FOR_NH
+                if(P[no].Type == 0) gasmass = P[no].Mass;
+#endif                
                 /* only proceed if the mass is positive and there is separation! */
                 if((r2 > 0) && (mass > 0))
                 {
-
-#ifdef BH_CALC_DISTANCES
+                    
+#ifdef BH_CALC_DISTANCES 
                 if(P[no].Type == 5)             /* found a BH particle in grav calc */
                 {
                     if(r2 < min_dist_to_bh2)    /* is this the closest BH part I've found yet? */
@@ -1477,10 +1860,69 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                         min_xyz_to_bh[1] = dy;
                         min_xyz_to_bh[2] = dz;
                     }
+#ifdef SINGLE_STAR_TIMESTEPPING
+                    double bh_dvx=P[no].Vel[0]-vel_x, bh_dvy=P[no].Vel[1]-vel_y, bh_dvz=P[no].Vel[2]-vel_z, vSqr=bh_dvx*bh_dvx+bh_dvy*bh_dvy+bh_dvz*bh_dvz, M_total=P[no].Mass+pmass, r2soft;
+		            r2soft = DMAX(All.SofteningTable[5], soft/2.8);
+                    r2soft = r2 + r2soft*r2soft;
+                    double tSqr = r2soft/(vSqr + MIN_REAL_NUMBER), tff4 = r2soft*r2soft*r2soft/(M_total*M_total);
+                    if(tSqr < min_bh_approach_time) {min_bh_approach_time = tSqr;}
+                    if(tff4 < min_bh_freefall_time) {min_bh_freefall_time = tff4;}
+#ifdef SINGLE_STAR_FIND_BINARIES
+                    if (ptype==5) // only for BH particles and for non center of mass calculation
+                    {
+                        double r_p5=sqrt(r2), specific_energy = 0.5*vSqr - All.G*M_total/r_p5;
+                        if(r2 < All.ForceSoftening[5]*All.ForceSoftening[5])
+                        {   
+                            double hinv_p5 = 1/All.ForceSoftening[5];
+                            specific_energy = 0.5*vSqr + All.G*M_total*kernel_gravity(r_p5*hinv_p5, hinv_p5, hinv_p5*hinv_p5*hinv_p5, -1);
+                        }
+                        if (specific_energy < 0)
+                        {
+                            double semimajor_axis= -All.G*M_total/(2.*specific_energy);
+                            double t_orbital = 2.*M_PI*sqrt( semimajor_axis*semimajor_axis*semimajor_axis / (All.G*M_total) );
+                            if(t_orbital < min_bh_t_orbital) /* Save parameters of companion */ 
+                            {
+                                min_bh_t_orbital=t_orbital; comp_Mass=P[no].Mass; 
+                                comp_dx[0]=dx; comp_dx[1]=dy; comp_dx[2]=dz; comp_dv[0]=bh_dvx; comp_dv[1]=bh_dvy; comp_dv[2]=bh_dvz;
+                            }
+                        } /* specific_energy < 0 */
+                    } /* ptype==5 */
+#endif //#ifdef SINGLE_STAR_FIND_BINARIES
+#endif //#ifdef SINGLE_STAR_TIMESTEPPING
                 }
 #endif
 
                 
+#ifdef RT_USE_GRAVTREE
+                if(valid_gas_particle_for_rt)	/* we have a (valid) gas particle as target */
+                {
+                    dx_stellarlum=dx; dy_stellarlum=dy; dz_stellarlum=dz;
+                    double lum[N_RT_FREQ_BINS];
+#ifdef CHIMES_STELLAR_FLUXES 
+		    double chimes_lum_G0[CHIMES_LOCAL_UV_NBINS]; 
+		    double chimes_lum_ion[CHIMES_LOCAL_UV_NBINS]; 
+		    int active_check = rt_get_source_luminosity(no,sigma_eff,lum, chimes_lum_G0, chimes_lum_ion);
+#else 
+                    int active_check = rt_get_source_luminosity(no,sigma_eff,lum);
+#endif 
+                    int kf; for(kf=0;kf<N_RT_FREQ_BINS;kf++) {if(active_check) {mass_stellarlum[kf]=lum[kf];} else {mass_stellarlum[kf]=0;}}
+#ifdef CHIMES_STELLAR_FLUXES 
+		    for (kf = 0; kf < CHIMES_LOCAL_UV_NBINS; kf++) 
+		      { 
+			if (active_check) 
+			  {
+			    chimes_mass_stellarlum_G0[kf] = chimes_lum_G0[kf]; 
+			    chimes_mass_stellarlum_ion[kf] = chimes_lum_ion[kf]; 
+			  } 
+			else 
+			  {
+			    chimes_mass_stellarlum_G0[kf] = 0.0; 
+			    chimes_mass_stellarlum_ion[kf] = 0.0; 
+			  } 
+		      } 
+#endif 
+                }
+#endif
                 
                 
 #ifdef DM_SCALARFIELD_SCREENING
@@ -1501,43 +1943,17 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 }
 #endif
                 
-#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
-                /* set secondary softening and zeta term */
-                ptype_sec = P[no].Type;
-                j0_sec_for_ags = no;
+#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL) /* set secondary softening and zeta term */
+                    ptype_sec = P[no].Type; j0_sec_for_ags = no;
 #ifdef ADAPTIVE_GRAVSOFT_FORGAS
-                if(ptype_sec == 0)
+                    if(ptype_sec == 0) {h_p_inv=1./PPP[no].Hsml; zeta_sec=PPPZ[no].AGS_zeta;} else {h_p_inv=1./All.ForceSoftening[P[no].Type]; zeta_sec=0;}
 #else
-                    if(ptype_sec > -1) /* trigger for all particles */
+                    h_p_inv=1./PPP[no].AGS_Hsml; zeta_sec=PPPZ[no].AGS_zeta;
 #endif
-                    {
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
-                        double h_no = PPP[no].AGS_Hsml;
 #else
-                        double h_no = PPP[no].Hsml;
+                    h = All.ForceSoftening[ptype];
+                    if(h < All.ForceSoftening[P[no].Type]) {h = All.ForceSoftening[P[no].Type];}
 #endif
-                        if(h_no > All.ForceSoftening[P[no].Type])
-                        {
-                            h_p_inv = 1.0 / h_no;
-                            zeta_sec = PPPZ[no].AGS_zeta;
-                        }
-                        else
-                        {
-                            h_p_inv = 1.0 / All.ForceSoftening[P[no].Type];
-                            zeta_sec = 0;
-                        }
-                    }
-                    else
-                    {
-                        h_p_inv = 1.0 / All.ForceSoftening[P[no].Type];
-                        zeta_sec = 0;
-                    }
-#else
-                h = All.ForceSoftening[ptype];
-                if(h < All.ForceSoftening[P[no].Type])
-                    h = All.ForceSoftening[P[no].Type];
-#endif
-
                 } // closes (if((r2 > 0) && (mass > 0))) check
                 
                 if(TakeLevel >= 0) {P[no].GravCost[TakeLevel] += 1.0;}
@@ -1608,7 +2024,9 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 }
                 
                 mass = nop->u.d.mass;
-                
+#ifdef RT_USE_TREECOL_FOR_NH                
+                gasmass = nop->gasmass;
+#endif                
                 if(!(nop->u.d.bitflags & (1 << BITFLAG_MULTIPLEPARTICLES)))
                 {
                     /* open cell */
@@ -1632,32 +2050,33 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 dx = nop->u.d.s[0] - pos_x;
                 dy = nop->u.d.s[1] - pos_y;
                 dz = nop->u.d.s[2] - pos_z;
-#if defined(BOX_PERIODIC) && !defined(GRAVITY_NOT_PERIODIC)
-                NEAREST_XYZ(dx,dy,dz,-1);
-#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+                dvx = Extnodes[no].vs[0] - vel_x;
+                dvy = Extnodes[no].vs[1] - vel_y;
+                dvz = Extnodes[no].vs[2] - vel_z;
+#endif		
+                GRAVITY_NEAREST_XYZ(dx,dy,dz,-1);
                 r2 = dx * dx + dy * dy + dz * dz;
-                
-
-#ifdef BH_CALC_DISTANCES
-                if(nop->bh_mass > 0)        /* found a node with non-zero BH mass */
+             
+#ifdef RT_USE_GRAVTREE
+                if(valid_gas_particle_for_rt)	/* we have a (valid) gas particle as target */
                 {
-                    double bh_dx = nop->bh_pos[0] - pos_x;      /* SHEA:  now using bh_pos instead of center */
-                    double bh_dy = nop->bh_pos[1] - pos_y;
-                    double bh_dz = nop->bh_pos[2] - pos_z;
-#if defined(BOX_PERIODIC) && !defined(GRAVITY_NOT_PERIODIC)
-                    NEAREST_XYZ(bh_dx,bh_dy,bh_dz,-1);
+                    int kf; for(kf=0;kf<N_RT_FREQ_BINS;kf++) {mass_stellarlum[kf] = nop->stellar_lum[kf];}
+#ifdef CHIMES_STELLAR_FLUXES 
+		    for (kf = 0; kf < CHIMES_LOCAL_UV_NBINS; kf++) 
+		      { 
+			chimes_mass_stellarlum_G0[kf] = nop->chimes_stellar_lum_G0[kf]; 
+			chimes_mass_stellarlum_ion[kf] = nop->chimes_stellar_lum_ion[kf]; 
+		      }
+#endif 
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+                    dx_stellarlum = nop->rt_source_lum_s[0] - pos_x; dy_stellarlum = nop->rt_source_lum_s[1] - pos_y; dz_stellarlum = nop->rt_source_lum_s[2] - pos_z;
+                    GRAVITY_NEAREST_XYZ(dx_stellarlum,dy_stellarlum,dz_stellarlum,-1);
+#else
+                    dx_stellarlum = dx; dy_stellarlum = dy; dz_stellarlum = dz;
 #endif
-                    double bh_r2 = bh_dx * bh_dx + bh_dy * bh_dy + bh_dz * bh_dz; // + (nop->len)*(nop->len);
-                    if(bh_r2 < min_dist_to_bh2)
-                        {
-                            min_dist_to_bh2 = bh_r2;
-                            min_xyz_to_bh[0] = bh_dx;    /* remember, dx = x_BH - myx */
-                            min_xyz_to_bh[1] = bh_dy;
-                            min_xyz_to_bh[2] = bh_dz;
-                        }
                 }
 #endif
-                
                 
                 
 #ifdef DM_SCALARFIELD_SCREENING
@@ -1681,9 +2100,9 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 dyy = (nop->center[1] - pos_y);
                 dzz = (nop->center[2] - pos_z);
                 eff_dist = rcut + 0.5 * nop->len;
-                pdxx = NGB_PERIODIC_BOX_LONG_X(dxx,dyy,dzz,-1);
-                pdyy = NGB_PERIODIC_BOX_LONG_Y(dxx,dyy,dzz,-1);
-                pdzz = NGB_PERIODIC_BOX_LONG_Z(dxx,dyy,dzz,-1);
+                pdxx = GRAVITY_NGB_PERIODIC_BOX_LONG_X(dxx,dyy,dzz,-1);
+                pdyy = GRAVITY_NGB_PERIODIC_BOX_LONG_Y(dxx,dyy,dzz,-1);
+                pdzz = GRAVITY_NGB_PERIODIC_BOX_LONG_Z(dxx,dyy,dzz,-1);
                 /* check whether we can stop walking along this branch */
                 if((r2 > rcut2) & ((pdxx > eff_dist) | (pdyy > eff_dist) | (pdzz > eff_dist)))
                 {
@@ -1695,19 +2114,19 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 if(r2 > rcut2)
                 {
                     eff_dist = rcut + 0.5 * nop->len;
-                    dist = NGB_PERIODIC_BOX_LONG_X(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
+                    dist = GRAVITY_NGB_PERIODIC_BOX_LONG_X(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
                     if(dist > eff_dist)
                     {
                         no = nop->u.d.sibling;
                         continue;
                     }
-                    dist = NGB_PERIODIC_BOX_LONG_Y(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
+                    dist = GRAVITY_NGB_PERIODIC_BOX_LONG_Y(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
                     if(dist > eff_dist)
                     {
                         no = nop->u.d.sibling;
                         continue;
                     }
-                    dist = NGB_PERIODIC_BOX_LONG_Z(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
+                    dist = GRAVITY_NGB_PERIODIC_BOX_LONG_Z(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1);
                     if(dist > eff_dist)
                     {
                         no = nop->u.d.sibling;
@@ -1717,18 +2136,16 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
 #endif
 #endif // PMGRID //
                 
-                
+
 #ifdef NEIGHBORS_MUST_BE_COMPUTED_EXPLICITLY_IN_FORCETREE
                 {
                     double dx_nc = nop->center[0] - pos_x;
                     double dy_nc = nop->center[1] - pos_y;
                     double dz_nc = nop->center[2] - pos_z;
-#ifdef BOX_PERIODIC
-                    NEAREST_XYZ(dx_nc,dy_nc,dz_nc,-1); /* find the closest image in the given box size  */
-#endif
+                    GRAVITY_NEAREST_XYZ(dx_nc,dy_nc,dz_nc,-1); /* find the closest image in the given box size  */
                     double dist_to_center2 = dx_nc*dx_nc +  dy_nc*dy_nc + dz_nc*dz_nc;
                     /* check if any portion the cell lies within the interaction range */
-                    double dist_to_open = 2.0*targeth_si + nop->len*1.73205/2.0;
+		            double dist_to_open = 2.0*targeth_si + nop->len*1.73205/2.0;
                     if(dist_to_center2  < dist_to_open*dist_to_open)
                     {
                         /* open cell */
@@ -1737,7 +2154,8 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                     }
                 }
 #endif
-                
+
+
                 if(errTol2)	/* check Barnes-Hut opening criterion */
                 {
                     if(nop->len * nop->len > r2 * errTol2)
@@ -1747,10 +2165,14 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                         continue;
                     }
                 }
+#ifndef GRAVITY_HYBRID_OPENING_CRIT
                 else		/* check relative opening criterion */
+#else
+                if(!(All.Ti_Current == 0 && RestartFlag != 1))
+#endif		  
                 {
                     /* force node to open if we are within the gravitational softening length */
-#if !(defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE))
+#if !(defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(RT_USE_GRAVTREE))
                     double soft = All.ForceSoftening[ptype];
 #endif
                     if((r2 < (soft+0.6*nop->len)*(soft+0.6*nop->len)) || (r2 < (nop->maxsoft+0.6*nop->len)*(nop->maxsoft+0.6*nop->len)))
@@ -1777,11 +2199,11 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                     
                     /* check in addition whether we lie inside the cell */
                     
-                    if(fabs(nop->center[0] - pos_x) < 0.60 * nop->len)
+                    if(GRAVITY_NGB_PERIODIC_BOX_LONG_X(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                     {
-                        if(fabs(nop->center[1] - pos_y) < 0.60 * nop->len)
+                        if(GRAVITY_NGB_PERIODIC_BOX_LONG_Y(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                         {
-                            if(fabs(nop->center[2] - pos_z) < 0.60 * nop->len)
+                            if(GRAVITY_NGB_PERIODIC_BOX_LONG_Z(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                             {
                                 no = nop->u.d.nextnode;
                                 continue;
@@ -1793,11 +2215,8 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
                 /* set secondary softening and zeta term */
-                if (nop->maxsoft > 0) h_p_inv = 1.0 / nop->maxsoft; else h_p_inv = 0;
-                zeta_sec = 0;
-                ptype_sec = -1;
-                j0_sec_for_ags = -1;
-
+                if(nop->maxsoft > 0) {h_p_inv = 1.0 / nop->maxsoft;} else {h_p_inv = 0;}
+                zeta_sec = 0; ptype_sec = -1; j0_sec_for_ags = -1;
                 if(h < nop->maxsoft) // compare primary softening to node maximum
                 {
                     if(r2 < nop->maxsoft * nop->maxsoft) // inside node maxsoft! continue down tree
@@ -1824,17 +2243,63 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 
                 if(TakeLevel >= 0) {nop->GravCost += 1.0;}
                 no = nop->u.d.sibling;	/* ok, node can be used */
-                
+		
+#ifdef BH_CALC_DISTANCES // NOTE: moved this to AFTER the checks for node opening, because we only want to record BH positions from the nodes that actually get used for the force calculation - MYG
+                if(nop->bh_mass > 0)        /* found a node with non-zero BH mass */
+                {
+                    double bh_dx = nop->bh_pos[0] - pos_x;      /* SHEA:  now using bh_pos instead of center */
+                    double bh_dy = nop->bh_pos[1] - pos_y;
+                    double bh_dz = nop->bh_pos[2] - pos_z;
+                    GRAVITY_NEAREST_XYZ(bh_dx,bh_dy,bh_dz,-1);
+                    double bh_r2 = bh_dx * bh_dx + bh_dy * bh_dy + bh_dz * bh_dz; // + (nop->len)*(nop->len);
+                    if(bh_r2 < min_dist_to_bh2)
+                    {
+                        min_dist_to_bh2 = bh_r2;
+                        min_xyz_to_bh[0] = bh_dx;    /* remember, dx = x_BH - myx */
+                        min_xyz_to_bh[1] = bh_dy;
+                        min_xyz_to_bh[2] = bh_dz;
+                    }
+#ifdef SINGLE_STAR_TIMESTEPPING
+                    double bh_dvx=nop->bh_vel[0]-vel_x, bh_dvy=nop->bh_vel[1]-vel_y, bh_dvz=nop->bh_vel[2]-vel_z, vSqr=bh_dvx*bh_dvx+bh_dvy*bh_dvy+bh_dvz*bh_dvz, M_total=nop->bh_mass+pmass, r2soft;
+                    r2soft = DMAX(All.SofteningTable[5], soft/2.8);
+                    r2soft = r2 + r2soft*r2soft;
+                    double tSqr = r2soft/(vSqr + MIN_REAL_NUMBER), tff4 = r2soft*r2soft*r2soft/(M_total*M_total);
+                    if(tSqr < min_bh_approach_time) {min_bh_approach_time = tSqr;}		    
+                    if(tff4 < min_bh_freefall_time) {min_bh_freefall_time = tff4;}
+#ifdef SINGLE_STAR_FIND_BINARIES
+                    if(ptype==5 && nop->N_BH==1) // only do it if we're looking at a single star in the node
+                    { 
+                        double specific_energy = 0.5*vSqr - All.G*M_total/sqrt(r2);
+                        if (specific_energy<0)
+                        {
+                            double semimajor_axis= -All.G*M_total/(2.*specific_energy);
+                            double t_orbital = 2.*M_PI*sqrt( semimajor_axis*semimajor_axis*semimajor_axis / (All.G*M_total) );
+                            if(t_orbital < min_bh_t_orbital) /* Save parameters of companion */
+                            {
+                                min_bh_t_orbital=t_orbital; comp_Mass=nop->bh_mass;
+                                comp_dx[0]=bh_dx; comp_dx[1]=bh_dy; comp_dx[2]=bh_dz; comp_dv[0]=bh_dvx; comp_dv[1]=bh_dvy; comp_dv[2]=bh_dvz;
+                            }
+                        } /* specific_energy < 0 */
+                    } /* ptype==5 */
+#endif //#ifdef SINGLE_STAR_FIND_BINARIES
+#endif //#ifdef SINGLE_STAR_TIMESTEPPING
+                }
+#endif
             }
             
             if((r2 > 0) && (mass > 0)) // only go forward if mass positive and there is separation
             {
-            
             r = sqrt(r2);
-            
+#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
+            if((r >= h) && !((ptype_sec > -1) && (r < 1/h_p_inv))) // can only do the Newtonian force if the field source is outside our own softening, and we are not within the softening of a field source particle
+#else
             if(r >= h)
+#endif
             {
                 fac = mass / (r2 * r);
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+                fac2_tidal = 3.0 * mass / (r2 * r2 * r); /* second derivative of potential needs this factor */
+#endif
 #ifdef EVALPOTENTIAL
                 facpot = -mass / r;
 #endif
@@ -1847,96 +2312,96 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
 #endif
                 u = r * h_inv;
                 fac = mass * kernel_gravity(u, h_inv, h3_inv, 1);
-                
+#ifdef EVALPOTENTIAL
+                facpot = mass * kernel_gravity(u, h_inv, h3_inv, -1);
+#endif 
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE /* second derivatives needed -> calculate them from softened potential. NOTE this is here -assuming- a cubic spline, will be inconsistent for different kernels used! */
+                fac2_tidal = mass * kernel_gravity(u, h_inv, h3_inv, 2);
+#endif
+		
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
                 // first, appropriately symmetrize the forces between particles //
                 if((h_p_inv > 0) && (ptype_sec > -1))
                 {
-#ifdef HYDRO_SPH
-                    if(h_p_inv != h_inv)
-                    {
-                        h_p3_inv = h_p_inv * h_p_inv * h_p_inv;
-                        u_p = r * h_p_inv;
-                        fac += mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 1);
-                        fac *= 0.5;
-                    } else {
-                        if(zeta_sec != 0)
-                        {u_p=u; h_p3_inv=h3_inv;}
-                    }
+#ifdef ADAPTIVE_GRAVSOFT_SYMMETRIZE_FORCE_BY_AVERAGING // the 'zeta' terms for conservation with adaptive softening assume kernel-scale forces are averaged to symmetrize, to make them continuous
+                    h_p3_inv = h_p_inv * h_p_inv * h_p_inv; u_p = r * h_p_inv;
+                    fac = 0.5 * (fac + mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 1)); // average with neighbor
+#ifdef EVALPOTENTIAL
+                    facpot = 0.5 * (facpot + mass * kernel_gravity(u, h_p_inv, h_p3_inv, -1)); // average with neighbor
+#endif
+#if defined(COMPUTE_TIDAL_TENSOR_IN_GRAVTREE)
+                    fac2_tidal = 0.5 * (fac2_tidal + mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 2)); // average forces -> average in tidal tensor as well
+#endif
                     // correction only applies to 'shared-kernel' particles: so this needs to check if
-                    // these are the same particles for which the kernel lengths are computed
+                    // these are the same particles for which the 'shared' kernel lengths are computed
                     if((1 << ptype_sec) & (AGS_kernel_shared_BITFLAG))
                     {
-                        double dWdr, wp, fac_corr = 0;
-                        if((r>0) && (u<1) && (pmass>0)) // checks that these aren't the same particle
+                        if((r>0) && (pmass>0)) // checks that these aren't the same particle or test particle
                         {
-                            kernel_main(u, h3_inv, h3_inv*h_inv, &wp, &dWdr, 1);
-                            fac_corr += -(zeta/pmass) * dWdr / r;   // 0.5 * zeta * omega * dWdr / r;
-                        } // if(ptype==0)
-                        
-                        if(zeta_sec != 0) // secondary is adaptively-softened particle (set above)
-                            if(h_p_inv > 0)
-                                if((r>0) && (u_p<1) && (pmass>0))
-                                {
-                                    kernel_main(u_p, h_p3_inv, h_p3_inv*h_p_inv, &wp, &dWdr, 1);
-                                    fac_corr += -(zeta_sec/pmass) * dWdr / r;   // 0.5 * zeta * omega * dWdr / r;
-                                } // if(zeta_sec != 0)
-                        if(!isnan(fac_corr)) {fac += fac_corr;}
+                            double dWdr, wp, fac_corr = 0;
+                            if((zeta != 0) && (u < 1)) // in kernel [zeta non-zero]
+                            {
+                                kernel_main(u, h3_inv, h3_inv*h_inv, &wp, &dWdr, 1);
+                                fac_corr += -(zeta/pmass) * dWdr / r;   // 0.5 * zeta * omega * dWdr / r;
+                            }
+                            if((zeta_sec != 0) && (u_p < 1)) // in kernel [ zeta non-zero]
+                            {
+                                kernel_main(u_p, h_p3_inv, h_p3_inv*h_p_inv, &wp, &dWdr, 1);
+                                fac_corr += -(zeta_sec/pmass) * dWdr / r;   // 0.5 * zeta * omega * dWdr / r;
+                            }
+                            if(!isnan(fac_corr)) {fac += fac_corr;}
+                        }
                     } // if(ptype==ptype_sec)
-#else
-                    if(h_p_inv < h_inv)
+#else // if not averaging, follow the standard procedure of 'taking the larger' softening. this leads to less-disparate forces, but is not exact with the 'zeta' terms below //
+                    if(h_p_inv < h_inv) // if the softening of the particle whose force is being summed is greater than the target
                     {
-                        h_p3_inv = h_p_inv * h_p_inv * h_p_inv;
-                        u_p = r * h_p_inv;
-                        double fac2 = mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 1);
-                        if(!isnan(fac2)) {fac=fac2;}
+                        h_p3_inv = h_p_inv * h_p_inv * h_p_inv; u_p = r * h_p_inv;
+                        fac = mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 1);
+#ifdef EVALPOTENTIAL
+			            facpot = mass * kernel_gravity(u, h_p_inv, h_p3_inv, -1);
+#endif 			
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+                        fac2_tidal = mass * kernel_gravity(u_p, h_p_inv, h_p3_inv, 2);
+#endif
                     }
                     // correction only applies to 'shared-kernel' particles: so this needs to check if
-                    // these are the same particles for which the kernel lengths are computed
-                    // (also checks that these aren't the same particle)
-#if (defined(MAGNETIC) || defined(COOLING) || defined(GALSF) || defined(BLACK_HOLES))
-                    /* since these modules imply nonstandard cross-particel interactions for certain types, need to limit the correction terms here */
-                    if((ptype>0) && (ptype<4) && (ptype_sec>0) && (ptype_sec<4) && (r > 0) && (pmass > 0))
-#else
-                    if((r > 0) && (pmass > 0)) // check for entering correction terms
-#endif
+                    // these are the same particles for which the 'shared' kernel lengths are computed
+                    if((1 << ptype_sec) & (AGS_kernel_shared_BITFLAG))
                     {
-                        if((1 << ptype_sec) & (AGS_kernel_shared_BITFLAG))
+                        if((r>0) && (pmass>0)) // checks that these aren't the same particle or test particle
                         {
                             double dWdr, wp, fac_corr=0;
                             if(h_p_inv >= h_inv)
                             {
-                                if((zeta != 0) && (u < 1))
+                                if((zeta != 0) && (u < 1)) // in kernel [zeta non-zero]
                                 {
                                     kernel_main(u, h3_inv, h3_inv*h_inv, &wp, &dWdr, 1);
-                                    fac_corr += -2. * (zeta/pmass) * dWdr / sqrt(r2 + 0.0001/(h_inv*h_inv));   // 0.5 * zeta * omega * dWdr / r;
+                                    fac_corr += -2. * (zeta/pmass) * dWdr / r;   // 0.5 * zeta * omega * dWdr / r;
                                 }
                             } else {
-                                if((zeta_sec != 0) && (u_p < 1)) // secondary is adaptively-softened particle (set above)
+                                if((zeta_sec != 0) && (u_p < 1)) // in kernel [ zeta non-zero]
                                 {
                                     kernel_main(u_p, h_p3_inv, h_p3_inv*h_p_inv, &wp, &dWdr, 1);
-                                    fac_corr += -2. * (zeta_sec/pmass) * dWdr / sqrt(r2 + 0.0001/(h_p_inv*h_p_inv));
+                                    fac_corr += -2. * (zeta_sec/pmass) * dWdr / r;
                                 }
                             }
                             if(!isnan(fac_corr)) {fac += fac_corr;}
-                        } // if(ptype==ptype_sec)
-                    } // check for entering correction terms
+                        }
+                    } // if(ptype==ptype_sec)
 #endif
                 } // closes (if((h_p_inv > 0) && (ptype_sec > -1)))
 #endif // #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL) //
-
-                
-#ifdef EVALPOTENTIAL
-                facpot = mass * kernel_gravity(u, h_inv, h3_inv, -1);
-#endif
             } // closes r < h (else) clause
-            
+                
                 
 #ifdef PMGRID
             tabindex = (int) (asmthfac * r);
             if(tabindex < NTAB && tabindex >= 0)
 #endif // PMGRID //
             {
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+                fac_tidal = fac; /* save original fac without shortrange_table factor (needed for tidal field calculation) */
+#endif
                 
 #ifdef PMGRID
                 fac *= shortrange_table[tabindex];
@@ -1956,20 +2421,103 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
                 acc_y += FLT(dy * fac);
                 acc_z += FLT(dz * fac);
                 
-
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+                /*
+                 tidal_tensorps[][] = Matrix of second derivatives of grav. potential, symmetric:
+                 |Txx Txy Txz|   |tidal_tensorps[0][0] tidal_tensorps[0][1] tidal_tensorps[0][2]|
+                 |Tyx Tyy Tyz| = |tidal_tensorps[1][0] tidal_tensorps[1][1] tidal_tensorps[1][2]|
+                 |Tzx Tzy Tzz|   |tidal_tensorps[2][0] tidal_tensorps[2][1] tidal_tensorps[2][2]|
+                 */
+#ifdef PMGRID
+                tidal_tensorps[0][0] += ((-fac_tidal + dx * dx * fac2_tidal) * shortrange_table[tabindex]) +
+                    dx * dx * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+                tidal_tensorps[0][1] += ((dx * dy * fac2_tidal) * shortrange_table[tabindex]) +
+                    dx * dy * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+                tidal_tensorps[0][2] += ((dx * dz * fac2_tidal) * shortrange_table[tabindex]) +
+                    dx * dz * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+                tidal_tensorps[1][1] += ((-fac_tidal + dy * dy * fac2_tidal) * shortrange_table[tabindex]) +
+                    dy * dy * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+                tidal_tensorps[1][2] += ((dy * dz * fac2_tidal) * shortrange_table[tabindex]) +
+                    dy * dz * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+                tidal_tensorps[2][2] += ((-fac_tidal + dz * dz * fac2_tidal) * shortrange_table[tabindex]) +
+                    dz * dz * fac2_tidal / 3.0 * shortrange_table_tidal[tabindex];
+#else
+                tidal_tensorps[0][0] += (-fac_tidal + dx * dx * fac2_tidal);
+                tidal_tensorps[0][1] += (dx * dy * fac2_tidal);
+                tidal_tensorps[0][2] += (dx * dz * fac2_tidal);
+                tidal_tensorps[1][1] += (-fac_tidal + dy * dy * fac2_tidal);
+                tidal_tensorps[1][2] += (dy * dz * fac2_tidal);
+                tidal_tensorps[2][2] += (-fac_tidal + dz * dz * fac2_tidal);
+#endif
+                tidal_tensorps[1][0] = tidal_tensorps[0][1];
+                tidal_tensorps[2][0] = tidal_tensorps[0][2];
+                tidal_tensorps[2][1] = tidal_tensorps[1][2];
+#endif // COMPUTE_TIDAL_TENSOR_IN_GRAVTREE //
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+		double dv_dot_dx = dx*dvx + dy*dvy + dz*dvz;	      
+		jerk[0] += dvx * fac - dv_dot_dx * fac2_tidal * dx;
+		jerk[1] += dvy * fac - dv_dot_dx * fac2_tidal * dy;
+		jerk[2] += dvz * fac - dv_dot_dx * fac2_tidal * dz;		
+#endif		
             } // closes TABINDEX<NTAB
             
             ninteractions++;
             
-            
+#ifdef RT_USE_TREECOL_FOR_NH
+            if(gasmass>0){
+                int bin; // Here we do a simple six-bin angular binning scheme
+                if ((fabs(dx) > fabs(dy)) && (fabs(dx)>fabs(dz))){if (dx > 0) {bin = 0;} else {bin=1;}
+                } else if (fabs(dy)>fabs(dz)){if (dy > 0) {bin = 2;} else {bin=3;}
+                } else {if (dz > 0) {bin = 4;} else {bin = 5;}}
+                treecol_angular_bins[bin] += fac*gasmass*r / (angular_bin_size*mass); // in our binning scheme, we stretch the gas mass over a patch */ of the sphere located at radius r subtending solid angle equal to the bin size - thus the area is r^2 * angular_bin_size, so sigma = m/(r^2 * angular bin size) = fac/r / angular bin size. Factor of gasmass / mass corrects the gravitational mass to the gas mass
+            }
+#endif 	    
+#ifdef RT_USE_GRAVTREE
+            if(valid_gas_particle_for_rt)	/* we have a (valid) gas particle as target */
+            {
+                r2 = dx_stellarlum*dx_stellarlum + dy_stellarlum*dy_stellarlum + dz_stellarlum*dz_stellarlum; r = sqrt(r2);
+                if(r >= soft) {fac=1./(r2*r);} else {h_inv=1./soft; h3_inv=h_inv*h_inv*h_inv; u=r*h_inv; fac=kernel_gravity(u,h_inv,h3_inv,1);}
+                if((soft>r)&&(soft>0)) fac *= (r2/(soft*soft)); // don't allow cross-section > r2
+                
+#ifdef RT_OTVET
+                /* use the information we have here from the gravity tree (optically thin incident fluxes) to estimate the Eddington tensor */
+                // for now, just one tensor; so we use the sum of luminosities to determine the weights in the Eddington tensor
+                if(r>0)
+                {
+                    double fac_sum=0;
+                    int kf_rt;
+                    for(kf_rt=0;kf_rt<N_RT_FREQ_BINS;kf_rt++)
+                    {
+                        fac_sum = mass_stellarlum[kf_rt];
+                        fac_sum *= fac / (1.e-37 + r); // units are not important, since ET will be dimensionless, but final ET should scale as ~luminosity/r^2
+                        RT_ET[kf_rt][0] += dx_stellarlum * dx_stellarlum * fac_sum;
+                        RT_ET[kf_rt][1] += dy_stellarlum * dy_stellarlum * fac_sum;
+                        RT_ET[kf_rt][2] += dz_stellarlum * dz_stellarlum * fac_sum;
+                        RT_ET[kf_rt][3] += dx_stellarlum * dy_stellarlum * fac_sum;
+                        RT_ET[kf_rt][4] += dy_stellarlum * dz_stellarlum * fac_sum;
+                        RT_ET[kf_rt][5] += dz_stellarlum * dx_stellarlum * fac_sum;
+                    }
+                }
+
+#endif
+                
+#ifdef RT_LEBRON
+                /* if we are using the FIRE RT module, we simply apply an on-the-spot approximation and do the absorption now.
+                 first apply the appropriate normalization (and swap the sign)  */
+                fac *= fac_stellum_0;
+                /* now that we've done the long-range heating component, we only allow the momentum to couple over
+                 some distance to prevent bad approximations when the distance between points here is enormous */
+                double fac2 = 0; int kf_rt; for(kf_rt=0;kf_rt<N_RT_FREQ_BINS;kf_rt++) {fac2 += mass_stellarlum[kf_rt] * fac_stellum[kf_rt];}
+                fac *= fac2; acc_x += FLT(dx_stellarlum * fac); acc_y += FLT(dy_stellarlum * fac); acc_z += FLT(dz_stellarlum * fac);
+#endif
+            } // closes if(valid_gas_particle_for_rt)
+#endif // RT_USE_GRAVTREE
             
             
 #ifdef DM_SCALARFIELD_SCREENING
             if(ptype != 0)	/* we have a dark matter particle as target */
             {
-#if defined(BOX_PERIODIC) && !defined(GRAVITY_NOT_PERIODIC)
-                NEAREST_XYZ(dx_dm,dy_dm,dz_dm,-1);
-#endif
+                GRAVITY_NEAREST_XYZ(dx_dm,dy_dm,dz_dm,-1);
                 r2 = dx_dm * dx_dm + dy_dm * dy_dm + dz_dm * dz_dm;
                 r = sqrt(r2);
                 if(r >= h)
@@ -2023,14 +2571,39 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         P[target].GravAccel[0] = acc_x;
         P[target].GravAccel[1] = acc_y;
         P[target].GravAccel[2] = acc_z;
+#ifdef RT_USE_TREECOL_FOR_NH
+        for(int k=0; k < RT_USE_TREECOL_FOR_NH; k++) P[target].ColumnDensityBins[k] = treecol_angular_bins[k];
+#endif	
+#ifdef RT_OTVET
+        if(valid_gas_particle_for_rt) {int k,k_et; for(k=0;k<N_RT_FREQ_BINS;k++) for(k_et=0;k_et<6;k_et++) {SphP[target].ET[k][k_et] = RT_ET[k][k_et];}} else {if(P[target].Type==0) {int k,k_et; for(k=0;k<N_RT_FREQ_BINS;k++) for(k_et=0;k_et<6;k_et++) {SphP[target].ET[k][k_et]=0;}}}
+#endif
 #ifdef EVALPOTENTIAL
         P[target].Potential = pot;
 #endif
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+        for(i1 = 0; i1 < 3; i1++) {for(i2 = 0; i2 < 3; i2++) {P[target].tidal_tensorps[i1][i2] = tidal_tensorps[i1][i2];}}
+#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+	for(i1 = 0; i1 < 3; i1++) {P[target].GravJerk[i1] = jerk[i1];}
+#endif	
 #ifdef BH_CALC_DISTANCES
         P[target].min_dist_to_bh = sqrt( min_dist_to_bh2 );
         P[target].min_xyz_to_bh[0] = min_xyz_to_bh[0];   /* remember, dx = x_BH - myx */
         P[target].min_xyz_to_bh[1] = min_xyz_to_bh[1];
         P[target].min_xyz_to_bh[2] = min_xyz_to_bh[2];
+#ifdef SINGLE_STAR_FIND_BINARIES
+        P[target].is_in_a_binary=0; P[target].min_bh_t_orbital=min_bh_t_orbital; //orbital time for binary
+        if (min_bh_t_orbital<MAX_REAL_NUMBER)
+        {
+	        P[target].is_in_a_binary=1; P[target].comp_Mass=comp_Mass; //mass of binary companion
+            for(i1=0;i1<3;i1++) {P[target].comp_dx[i1]=comp_dx[i1]; P[target].comp_dv[i1]=comp_dv[i1];}
+        }
+#endif	
+#ifdef SINGLE_STAR_TIMESTEPPING
+        P[target].min_bh_approach_time = sqrt(min_bh_approach_time);
+        P[target].min_bh_freefall_time = sqrt(sqrt(min_bh_freefall_time)/All.G);
+        P[target].min_bh_periastron = min_bh_periastron;
+#endif
 #endif
     }
     else
@@ -2038,14 +2611,39 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
         GravDataResult[target].Acc[0] = acc_x;
         GravDataResult[target].Acc[1] = acc_y;
         GravDataResult[target].Acc[2] = acc_z;
+#ifdef RT_USE_TREECOL_FOR_NH
+        for(int k=0; k < RT_USE_TREECOL_FOR_NH; k++) GravDataResult[target].ColumnDensityBins[k] = treecol_angular_bins[k];
+#endif	
+#ifdef RT_OTVET
+        int k,k_et; for(k=0;k<N_RT_FREQ_BINS;k++) for(k_et=0;k_et<6;k_et++) {GravDataResult[target].ET[k][k_et] = RT_ET[k][k_et];}
+#endif
 #ifdef EVALPOTENTIAL
         GravDataResult[target].Potential = pot;
 #endif
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+        for(i1 = 0; i1 < 3; i1++) {for(i2 = 0; i2 < 3; i2++) {GravDataResult[target].tidal_tensorps[i1][i2] = tidal_tensorps[i1][i2];}}
+#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+	for(i1 = 0; i1 < 3; i1++) {GravDataResult[target].GravJerk[i1] = jerk[i1];}
+#endif	
 #ifdef BH_CALC_DISTANCES
         GravDataResult[target].min_dist_to_bh = sqrt( min_dist_to_bh2 );
         GravDataResult[target].min_xyz_to_bh[0] = min_xyz_to_bh[0];   /* remember, dx = x_BH - myx */
         GravDataResult[target].min_xyz_to_bh[1] = min_xyz_to_bh[1];
         GravDataResult[target].min_xyz_to_bh[2] = min_xyz_to_bh[2];
+#ifdef SINGLE_STAR_FIND_BINARIES 
+        GravDataResult[target].is_in_a_binary=0; GravDataResult[target].min_bh_t_orbital=min_bh_t_orbital; // orbital time for binary
+        if (min_bh_t_orbital<MAX_REAL_NUMBER)
+        {
+		    GravDataResult[target].is_in_a_binary = 1; GravDataResult[target].comp_Mass=comp_Mass; //mass of binary companion
+            for(i1=0;i1<3;i1++) {GravDataResult[target].comp_dx[i1]=comp_dx[i1]; GravDataResult[target].comp_dv[i1]=comp_dv[i1];}
+	    }
+#endif	    
+#ifdef SINGLE_STAR_TIMESTEPPING
+        GravDataResult[target].min_bh_approach_time = sqrt(min_bh_approach_time);
+        GravDataResult[target].min_bh_freefall_time = sqrt(sqrt(min_bh_freefall_time)/All.G);
+        GravDataResult[target].min_bh_periastron = min_bh_periastron;
+#endif	
 #endif
         *exportflag = nodesinlist;
     }
@@ -2086,7 +2684,7 @@ int force_treeevaluate_ewald_correction(int target, int mode, int *exportflag, i
     int i, j, k, openflag, task;
     double u, v, w;
     double f1, f2, f3, f4, f5, f6, f7, f8;
-    MyLongDouble acc_x, acc_y, acc_z;
+    MyLongDouble acc_x, acc_y, acc_z, xtmp;
     double boxsize, boxhalf;
     double pos_x, pos_y, pos_z, aold;
     
@@ -2231,8 +2829,7 @@ int force_treeevaluate_ewald_correction(int target, int mode, int *exportflag, i
                 dy = nop->u.d.s[1] - pos_y;
                 dz = nop->u.d.s[2] - pos_z;
             }
-            
-            NEAREST_XYZ(dx,dy,dz,-1);
+            GRAVITY_NEAREST_XYZ(dx,dy,dz,-1);
             
             if(no < All.MaxPart)
                 no = Nextnode[no];
@@ -2248,7 +2845,11 @@ int force_treeevaluate_ewald_correction(int target, int mode, int *exportflag, i
                         openflag = 1;
                     }
                 }
+#ifndef GRAVITY_HYBRID_OPENING_CRIT
                 else		/* check relative opening criterion */
+#else
+                if(!(All.Ti_Current == 0 && RestartFlag != 1))
+#endif		  
                 {
                     if(mass * nop->len * nop->len > r2 * r2 * aold)
                     {
@@ -2256,11 +2857,11 @@ int force_treeevaluate_ewald_correction(int target, int mode, int *exportflag, i
                     }
                     else
                     {
-                        if(fabs(nop->center[0] - pos_x) < 0.60 * nop->len)
+                        if(GRAVITY_NGB_PERIODIC_BOX_LONG_X(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                         {
-                            if(fabs(nop->center[1] - pos_y) < 0.60 * nop->len)
+                            if(GRAVITY_NGB_PERIODIC_BOX_LONG_Y(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                             {
-                                if(fabs(nop->center[2] - pos_z) < 0.60 * nop->len)
+                                if(GRAVITY_NGB_PERIODIC_BOX_LONG_Z(nop->center[0] - pos_x, nop->center[1] - pos_y, nop->center[2] - pos_z, -1) < 0.60 * nop->len)
                                 {
                                     openflag = 1;
                                 }
@@ -2473,12 +3074,7 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
         }
 #endif
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-        if(PPP[target].AGS_Hsml > All.ForceSoftening[ptype])
-        {
-            soft = PPP[target].AGS_Hsml;
-        } else {
-            soft = All.ForceSoftening[ptype];
-        }
+        soft = PPP[target].AGS_Hsml;
 #endif
 #if defined(PMGRID) && defined(PM_PLACEHIGHRESREGION)
         if(pmforce_is_particle_high_res(ptype, P[target].Pos))
@@ -2531,10 +3127,7 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
             {
                 /* the index of the node is the index of the particle */
                 /* observe the sign  */
-#ifndef FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_AND_POTENTIAL
-                if(P[no].Ti_current != All.Ti_Current)
-                    drift_particle(no, All.Ti_Current);
-#endif
+                if(P[no].Ti_current != All.Ti_Current) {drift_particle(no, All.Ti_Current);}
                 dx = P[no].Pos[0] - pos_x;
                 dy = P[no].Pos[1] - pos_y;
                 dz = P[no].Pos[2] - pos_z;
@@ -2599,36 +3192,25 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
                     no = nop->u.d.nextnode;
                     continue;
                 }
-#ifndef FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_AND_POTENTIAL
-                if(nop->Ti_current != All.Ti_Current)
-                    force_drift_node(no, All.Ti_Current);
-#endif
+                if(nop->Ti_current != All.Ti_Current) {force_drift_node(no, All.Ti_Current);}
                 mass = nop->u.d.mass;
                 dx = nop->u.d.s[0] - pos_x;
                 dy = nop->u.d.s[1] - pos_y;
                 dz = nop->u.d.s[2] - pos_z;
             }
-            
-#if defined(BOX_PERIODIC) && !defined(GRAVITY_NOT_PERIODIC)
-            NEAREST_XYZ(dx,dy,dz,-1);
-#endif
+            GRAVITY_NEAREST_XYZ(dx,dy,dz,-1);
             r2 = dx * dx + dy * dy + dz * dz;
             if(no < All.MaxPart)
             {
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
-                /* set softening */
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-                h = soft;
+                h = soft; /* set softening */
 #else
-                if(ptype == 0)
-                    h = soft;
-                else
-                    h = All.ForceSoftening[ptype];
+                if(ptype == 0) {h = soft;} else {h = All.ForceSoftening[ptype];} /* set softening */
 #endif
 #else
                 h = All.ForceSoftening[ptype];
-                if(h < All.ForceSoftening[P[no].Type])
-                    h = All.ForceSoftening[P[no].Type];
+                if(h < All.ForceSoftening[P[no].Type]) {h = All.ForceSoftening[P[no].Type];}
 #endif
                 no = Nextnode[no];
             }
@@ -2657,7 +3239,7 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
                 dxx = nop->center[0] - pos_x;	/* observe the sign ! */
                 dyy = nop->center[1] - pos_y;	/* this vector is -y in my thesis notation */
                 dzz = nop->center[2] - pos_z;
-                NEAREST_XYZ(dxx,dyy,dzz,-1);
+                GRAVITY_NEAREST_XYZ(dxx,dyy,dzz,-1);
 #ifdef REDUCE_TREEWALK_BRANCHING
                 if((fabs(dxx) > eff_dist) | (fabs(dyy) > eff_dist) | (fabs(dzz) > eff_dist))
                 {
@@ -2687,8 +3269,9 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
                 dxx = nop->center[0] - pos_x;	/* observe the sign ! */
                 dyy = nop->center[1] - pos_y;	/* this vector is -y in my thesis notation */
                 dzz = nop->center[2] - pos_z;
-                NEAREST_XYZ(dxx,dyy,dzz,-1);
+                GRAVITY_NEAREST_XYZ(dxx,dyy,dzz,-1);
 #endif // PMGRID
+
                 if(All.ErrTolTheta)	/* check Barnes-Hut opening criterion */
                 {
                     if(nop->len * nop->len > r2 * All.ErrTolTheta * All.ErrTolTheta)
@@ -2698,11 +3281,15 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
                         continue;
                     }
                 }
+#ifndef GRAVITY_HYBRID_OPENING_CRIT
                 else		/* check relative opening criterion */
+#else
+                if(!(All.Ti_Current == 0 && RestartFlag != 1))		  
+#endif				  
                 {
                     
                     /* force node to open if we are within the gravitational softening length */
-#if defined(SELFGRAVITY_OFF) || defined(FLAG_NOT_IN_PUBLIC_CODE) || (!(defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)))
+#if defined(SELFGRAVITY_OFF) || defined(RT_SELFGRAVITY_OFF) || (!(defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)))
                     double soft = All.ForceSoftening[ptype];
 #endif
                     if((r2 < (soft+0.6*nop->len)*(soft+0.6*nop->len)) || (r2 < (nop->maxsoft+0.6*nop->len)*(nop->maxsoft+0.6*nop->len)))
@@ -2713,8 +3300,7 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
 
 #ifdef REDUCE_TREEWALK_BRANCHING
                     if((mass * nop->len * nop->len > r2 * r2 * aold) |
-                       ((fabs(dxx) < 0.60 * nop->len) & (fabs(dyy) < 0.60 * nop->len) & (fabs(dzz) <
-                                                                                         0.60 * nop->len)))
+                       ((fabs(dxx) < 0.60 * nop->len) & (fabs(dyy) < 0.60 * nop->len) & (fabs(dzz) < 0.60 * nop->len)))
                     {
                         /* open cell */
                         no = nop->u.d.nextnode;
@@ -2746,10 +3332,7 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
                 h = soft;
 #else
-                if(ptype == 0)
-                    h = soft;
-                else
-                    h = All.ForceSoftening[ptype];
+                if(ptype == 0) {h = soft;} else {h = All.ForceSoftening[ptype];}
 #endif
                 
                 if(h < nop->maxsoft)
@@ -2833,6 +3416,179 @@ int force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_
 
 
 
+#ifdef SUBFIND
+int subfind_force_treeevaluate_potential(int target, int mode, int *nexport, int *nsend_local)
+{
+    struct NODE *nop = 0;
+    MyLongDouble pot;
+    int no, ptype, task, nexport_save, listindex = 0;
+    double r2, dx, dy, dz, mass, r, u, h, h_inv;
+    double pos_x, pos_y, pos_z;
+    
+    nexport_save = *nexport;
+    pot = 0;
+    if(mode == 0)
+    {
+        pos_x = P[target].Pos[0];
+        pos_y = P[target].Pos[1];
+        pos_z = P[target].Pos[2];
+        ptype = P[target].Type;
+    }
+    else
+    {
+        pos_x = GravDataGet[target].Pos[0];
+        pos_y = GravDataGet[target].Pos[1];
+        pos_z = GravDataGet[target].Pos[2];
+        ptype = GravDataGet[target].Type;
+    }
+    
+    h = All.ForceSoftening[ptype];
+    h_inv = 1.0 / h;
+    
+    if(mode == 0)
+    {
+        no = All.MaxPart;		/* root node */
+    }
+    else
+    {
+        no = GravDataGet[target].NodeList[0];
+        no = Nodes[no].u.d.nextnode;	/* open it */
+    }
+    
+    while(no >= 0)
+    {
+        while(no >= 0)
+        {
+            if(no < All.MaxPart)	/* single particle */
+            {
+                /* the index of the node is the index of the particle */
+                /* observe the sign */
+                
+                dx = P[no].Pos[0] - pos_x;
+                dy = P[no].Pos[1] - pos_y;
+                dz = P[no].Pos[2] - pos_z;
+                mass = P[no].Mass;
+            }
+            else
+            {
+                if(no >= All.MaxPart + MaxNodes)	/* pseudo particle */
+                {
+                    if(mode == 0)
+                    {
+                        if(Exportflag[task = DomainTask[no - (All.MaxPart + MaxNodes)]] != target)
+                        {
+                            Exportflag[task] = target;
+                            Exportnodecount[task] = NODELISTLENGTH;
+                        }
+                        
+                        if(Exportnodecount[task] == NODELISTLENGTH)
+                        {
+                            if(*nexport >= All.BunchSize)
+                            {
+                                *nexport = nexport_save;
+                                if(nexport_save == 0)
+                                    endrun(13001);	/* in this case, the buffer is too small to process even a single particle */
+                                for(task = 0; task < NTask; task++)
+                                    nsend_local[task] = 0;
+                                for(no = 0; no < nexport_save; no++)
+                                    nsend_local[DataIndexTable[no].Task]++;
+                                return -1;
+                            }
+                            Exportnodecount[task] = 0;
+                            Exportindex[task] = *nexport;
+                            DataIndexTable[*nexport].Task = task;
+                            DataIndexTable[*nexport].Index = target;
+                            DataIndexTable[*nexport].IndexGet = *nexport;
+                            *nexport = *nexport + 1;
+                            nsend_local[task]++;
+                        }
+                        
+                        DataNodeList[Exportindex[task]].NodeList[Exportnodecount[task]++] =
+                        DomainNodeIndex[no - (All.MaxPart + MaxNodes)];
+                        if(Exportnodecount[task] < NODELISTLENGTH)
+                            DataNodeList[Exportindex[task]].NodeList[Exportnodecount[task]] = -1;
+                    }
+                    no = Nextnode[no - MaxNodes];
+                    continue;
+                }
+                
+                nop = &Nodes[no];
+                if(mode == 1)
+                {
+                    if(nop->u.d.bitflags & (1 << BITFLAG_TOPLEVEL))	/* we reached a top-level node again, which means that we are done with the branch */
+                    {
+                        no = -1;
+                        continue;
+                    }
+                }
+                
+                mass = nop->u.d.mass;
+                if(!(nop->u.d.bitflags & (1 << BITFLAG_MULTIPLEPARTICLES)))
+                {
+                    /* open cell */
+                    if(mass)
+                    {
+                        no = nop->u.d.nextnode;
+                        continue;
+                    }
+                }
+                
+                dx = nop->u.d.s[0] - pos_x;
+                dy = nop->u.d.s[1] - pos_y;
+                dz = nop->u.d.s[2] - pos_z;
+            }
+            GRAVITY_NEAREST_XYZ(dx,dy,dz,-1);
+            r2 = dx * dx + dy * dy + dz * dz;
+            if(no < All.MaxPart)
+            {
+                no = Nextnode[no];
+            }
+            else			/* we have an internal node. Need to check opening criterion */
+            {
+                /* check Barnes-Hut opening criterion */
+                double ErrTolThetaSubfind = All.ErrTolTheta;
+                if(nop->len * nop->len > r2 * ErrTolThetaSubfind * ErrTolThetaSubfind)
+                {
+                    /* open cell */
+                    if(mass)
+                    {
+                        no = nop->u.d.nextnode;
+                        continue;
+                    }
+                }
+                no = nop->u.d.sibling;	/* node can be used */
+            }
+            
+            r = sqrt(r2);
+            if(r >= h)
+                pot += FLT(-mass / r);
+            else
+            {
+                u = r * h_inv;
+                pot += FLT( mass * kernel_gravity(u, h_inv, 1, -1) );
+            }
+        }
+        if(mode == 1)
+        {
+            listindex++;
+            if(listindex < NODELISTLENGTH)
+            {
+                no = GravDataGet[target].NodeList[listindex];
+                if(no >= 0)
+                    no = Nodes[no].u.d.nextnode;	/* open it */
+            }
+        }
+    }
+    
+    /* store result at the proper place */
+    
+    if(mode == 0)
+        P[target].u.DM_Potential = pot;
+    else
+        PotDataResult[target].Potential = pot;
+    return 0;
+}
+#endif // SUBFIND //
 
 
 
@@ -2874,13 +3630,13 @@ void force_treeallocate(int maxnodes, int maxpart)
     {
         printf("Failed to allocate %d spaces for 'Nextnode' array (%g MB)\n",
                maxpart + NTopnodes, bytes / (1024.0 * 1024.0));
-        exit(0);
+        endrun(8267342);
     }
     allbytes += bytes;
     if(!(Father = (int *) mymalloc("Father", bytes = (maxpart) * sizeof(int))))
     {
         printf("Failed to allocate %d spaces for 'Father' array (%g MB)\n", maxpart, bytes / (1024.0 * 1024.0));
-        exit(0);
+        endrun(438965237);
     }
     allbytes += bytes;
     if(first_flag == 0)
@@ -2888,7 +3644,7 @@ void force_treeallocate(int maxnodes, int maxpart)
         first_flag = 1;
         if(ThisTask == 0)
             printf
-            ("\nAllocated %g MByte for BH-tree, and %g Mbyte for top-leaves.  (presently allocted %g MB)\n\n",
+            ("Allocated %g MByte for tree, and %g Mbyte for top-leaves.  (presently allocated %g MB)\n",
              allbytes / (1024.0 * 1024.0), allbytes_topleaves / (1024.0 * 1024.0),
              AllocatedBytes / (1024.0 * 1024.0));
         for(i = 0; i < NTAB; i++)
@@ -2896,6 +3652,9 @@ void force_treeallocate(int maxnodes, int maxpart)
             u = 3.0 / NTAB * (i + 0.5);
             shortrange_table[i] = erfc(u) + 2.0 * u / sqrt(M_PI) * exp(-u * u);
             shortrange_table_potential[i] = erfc(u);
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+            shortrange_table_tidal[i] = 4.0 * u * u * u / sqrt(M_PI) * exp(-u * u);
+#endif
         }
     }
 }
@@ -2969,13 +3728,7 @@ void ewald_init(void)
     char buf[200];
     FILE *fd;
     
-    if(ThisTask == 0)
-    {
-        printf("initialize Ewald correction...\n");
-#ifndef IO_REDUCED_MODE
-        fflush(stdout);
-#endif
-    }
+    if(ThisTask == 0) {printf("Initializing Ewald correction...\n");}
     
 #ifdef DOUBLEPRECISION
     sprintf(buf, "ewald_spc_table_%d_dbl.dat", EN);
@@ -2992,13 +3745,7 @@ void ewald_init(void)
     }
     else
     {
-        if(ThisTask == 0)
-        {
-            printf("\nNo Ewald tables in file `%s' found.\nRecomputing them...\n", buf);
-#ifndef IO_REDUCED_MODE
-            fflush(stdout);
-#endif
-        }
+        printf("\nNo Ewald tables in file `%s' found.\nRecomputing them...\n", buf);
         
         /* ok, let's recompute things. Actually, we do that in parallel. */
         
@@ -3014,17 +3761,7 @@ void ewald_init(void)
                     n = (i * (EN + 1) + j) * (EN + 1) + k;
                     if(n >= beg && n < (beg + len))
                     {
-                        if(ThisTask == 0)
-                        {
-#ifndef IO_REDUCED_MODE
-                            if((count % (len / 20)) == 0)
-                            {
-                                printf("%4.1f percent done\n", count / (len / 100.0));
-                                fflush(stdout);
-                            }
-#endif
-                        }
-                        
+                        if((count % (len / 20)) == 0) {PRINT_STATUS("%4.1f percent done", count / (len / 100.0));}
                         x[0] = 0.5 * ((double) i) / EN;
                         x[1] = 0.5 * ((double) j) / EN;
                         x[2] = 0.5 * ((double) k) / EN;
@@ -3077,10 +3814,7 @@ void ewald_init(void)
                 fcorrz[i][j][k] /= All.BoxSize * All.BoxSize;
             }
     
-    if(ThisTask == 0)
-    {
-        printf("initialization of periodic boundaries finished.\n");
-    }
+    if(ThisTask == 0) {printf(" ..initialization of periodic boundaries finished.\n");}
 #endif // #ifndef SELFGRAVITY_OFF
 }
 

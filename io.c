@@ -15,7 +15,7 @@
  */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (mostly to
  * write out new/modified quantities, as needed)
  */
@@ -38,6 +38,13 @@ void savepositions(int num)
     int n, filenr, gr, ngroups, masterTask, lastTask;
     
     CPU_Step[CPU_MISC] += measure_time();
+
+#ifdef CHIMES_REDUCED_OUTPUT 
+    if (num % N_chimes_full_output_freq == 0)
+      Chimes_incl_full_output = 1; 
+    else 
+      Chimes_incl_full_output = 0; 
+#endif 
     
     rearrange_particle_sequence();
     /* ensures that new tree will be constructed */
@@ -129,8 +136,7 @@ void savepositions(int num)
         All.Ti_lastoutput = All.Ti_Current;
         
         CPU_Step[CPU_SNAPSHOT] += measure_time();
-        
-    }
+}
     
 #ifdef FOF
     if(RestartFlag != 4)
@@ -191,9 +197,8 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
     double tcool, u;
 #endif
     
-#if (defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE))
+#if defined(OUTPUT_GDE_DISTORTIONTENSOR)
     MyBigFloat half_kick_add[6][6];
-    int l;
 #endif
     
     
@@ -215,6 +220,9 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
         dt_gravkick_pm = (All.Ti_Current - (All.PM_Ti_begstep + All.PM_Ti_endstep) / 2) * All.Timebase_interval;
 #endif
     
+#ifdef GDE_DISTORTIONTENSOR
+    MyBigFloat flde, psde;
+#endif
     
     fp = (MyOutputFloat *) CommBuffer;
     fp_single = (float *) CommBuffer;
@@ -270,6 +278,9 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
                     for(k = 0; k < 3; k++)
                     {
                         fp[k] = P[pindex].Vel[k] + P[pindex].GravAccel[k] * dt_gravkick;
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+			            if((P[pindex].Type == 5) && (P[pindex].SuperTimestepFlag >= 2)) {fp[k] += (P[pindex].COM_GravAccel[k]-P[pindex].GravAccel[k]) * dt_gravkick;}
+#endif			    
                         if(P[pindex].Type == 0)
                         {
                             fp[k] += SphP[pindex].HydroAccel[k] * dt_hydrokick * All.cf_atime;
@@ -342,7 +353,7 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             break;
             
         case IO_NE:		/* electron abundance */
-#if defined(COOLING) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(COOLING) || defined(RT_CHEM_PHOTOION)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -353,11 +364,13 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             break;
             
         case IO_NH:		/* neutral hydrogen fraction */
-#if defined(COOLING) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(COOLING) || defined(RT_CHEM_PHOTOION)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
-#if   (COOL_GRACKLE_CHEMISTRY > 0)
+#if defined(RT_CHEM_PHOTOION)
+                    *fp++ = SphP[pindex].HI;
+#elif (COOL_GRACKLE_CHEMISTRY > 0)
                     *fp++ = SphP[pindex].grHI;
 #else
                     double u, ne, nh0 = 0, mu = 1, temp, nHeII, nhp, nHe0, nHepp;
@@ -368,14 +381,22 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 #endif
                     n++;
                 }
-#endif // #if defined(COOLING) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#endif // #if defined(COOLING) || defined(RT_CHEM_PHOTOION)
             break;
             
         case IO_HII:		/* ionized hydrogen abundance */
+#if defined(RT_CHEM_PHOTOION)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].HII;
+                    n++;
+                }
+#endif
             break;
             
         case IO_HeI:		/* neutral Helium */
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_HE)
+#if defined(RT_CHEM_PHOTOION_HE)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -386,7 +407,7 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             break;
             
         case IO_HeII:		/* ionized Helium */
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_HE)
+#if defined(RT_CHEM_PHOTOION_HE)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -403,6 +424,56 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             break;
         case IO_H2II:
             break;
+        case IO_CRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].CoolingRate;
+                    n++;
+                }
+#endif
+            break;
+        case IO_HRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].HeatingRate;
+                    n++;
+                }
+#endif
+            break;
+        case IO_NHRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].NetHeatingRateQ;
+                    n++;
+                }
+#endif
+            break;
+        case IO_HHRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].HydroHeatingRate;
+                    n++;
+                }
+#endif
+            break;
+        case IO_MCRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = SphP[pindex].MetalCoolingRate;
+                    n++;
+                }
+#endif
+            break;       
         case IO_HM:
             break;
         case IO_HD:
@@ -468,6 +539,17 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
                 }
 #endif
             break;
+
+        case IO_GRAINTYPE:      /* grain type */
+#if defined(PIC_MHD)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = P[pindex].Grain_SubType;
+                    n++;
+                }
+#endif
+            break;
             
             
         case IO_VSTURB_DISS:
@@ -493,6 +575,14 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             break;
             
         case IO_HSMS:		/* kernel length for star particles */
+#ifdef SUBFIND
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = P[pindex].DM_Hsml;
+                    n++;
+                }
+#endif
             break;
             
         case IO_Z:			/* gas and star metallicity */
@@ -509,9 +599,10 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
                 }
 #endif
             break;
+
             
         case IO_POT:		/* gravitational potential */
-#if defined(OUTPUT_POTENTIAL)  || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_AND_POTENTIAL)
+#if defined(OUTPUT_POTENTIAL)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -666,7 +757,19 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
         case IO_COSMICRAY_ENERGY:	/* energy in the cosmic ray field  */
             break;
 
+        case IO_COSMICRAY_KAPPA:    /* local CR diffusion constant */
+            break;
+
         case IO_COSMICRAY_ALFVEN:    /* energy in the resonant (~gyro-radii) Alfven modes field, in the +/- (with respect to B) fields  */
+#ifdef COSMIC_RAYS_ALFVEN
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < 2; k++)
+                        *fp++ = SphP[pindex].CosmicRayAlfvenEnergyPred[k];
+                    n++;
+                }
+#endif
             break;
 
             
@@ -778,7 +881,19 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
                 }
 #endif
             break;
-            
+
+        case IO_BH_ANGMOM:
+#ifdef BH_FOLLOW_ACCRETED_ANGMOM
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < 3; k++)
+                        *fp++ = BPP(pindex).BH_Specific_AngMom[k];
+                    n++;
+                }
+#endif
+            break;
+
         case IO_BHMDOT:
 #ifdef BLACK_HOLES
             for(n = 0; n < pc; pindex++)
@@ -812,46 +927,195 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 #endif
             break;
             
+        case IO_SINKRAD:
+#ifdef BH_GRAVCAPTURE_FIXEDSINKRADIUS
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = P[pindex].SinkRadius;
+                    n++;
+                }
+#endif
+            break;
             
         case IO_TIDALTENSORPS:
             /* 3x3 configuration-space tidal tensor that is driving the GDE */
+#ifdef OUTPUT_TIDAL_TENSOR
+            for(n = 0; n < pc; pindex++)
+                
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < 3; k++)
+                    {
+                        int l_tt_tmp;
+                        for(l_tt_tmp = 0; l_tt_tmp < 3; l_tt_tmp++)
+                        {
+                            fp[k * 3 + l_tt_tmp] = (MyOutputFloat) P[pindex].tidal_tensorps[k][l_tt_tmp];
+#if defined(PMGRID) && !defined(GDE_DISTORTIONTENSOR)
+                            fp[k * 3 + l_tt_tmp] += (MyOutputFloat) P[pindex].tidal_tensorpsPM[k][l_tt_tmp]; // in current code (without GDE_DISTORTIONTENSOR) this isn't necessary because of how the tidal tensor terms are added and diagonalized already in the gravtree operations
+#endif
+                            
+                        }
+                    }
+                    //fflush(stderr);
+                    n++;
+                    fp += 9;
+                }
+#endif
             break;
             
             
         case IO_GDE_DISTORTIONTENSOR:
             /* full 6D phase-space distortion tensor from GDE integration */
+#ifdef OUTPUT_GDE_DISTORTIONTENSOR
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    get_half_kick_distortion(pindex, half_kick_add);
+                    for(k = 0; k < 6; k++)
+                    {
+                        for(l = 0; l < 6; l++)
+                        {
+                            fp[k * 6 + l] = (MyOutputFloat) (P[pindex].distortion_tensorps[k][l] + half_kick_add[k][l]);
+                        }
+                    }
+                    n++;
+                    fp += 36;
+                    
+                }
+#endif
             break;
             
         case IO_CAUSTIC_COUNTER:
             /* caustic counter */
+#ifdef GDE_DISTORTIONTENSOR
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = (MyOutputFloat) P[pindex].caustic_counter;
+                    n++;
+                }
+#endif
             break;
             
         case IO_FLOW_DETERMINANT:
             /* physical NON-CUTOFF corrected stream determinant = 1.0/normed stream density * 1.0/initial stream density */
+#if defined(GDE_DISTORTIONTENSOR) && !defined(GDE_LEAN)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    get_current_ps_info(pindex, &flde, &psde);
+                    *fp++ = (MyOutputFloat) flde;
+                    n++;
+                }
+#endif
             break;
             
         case IO_STREAM_DENSITY:
             /* physical CUTOFF corrected stream density = normed stream density * initial stream density */
+#ifdef GDE_DISTORTIONTENSOR
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = (MyOutputFloat) (P[pindex].stream_density);
+                    n++;
+                }
+#endif
             break;
             
         case IO_PHASE_SPACE_DETERMINANT:
             /* determinant of phase-space distortion tensor -> should be 1 due to Liouville theorem */
+#ifdef GDE_DISTORTIONTENSOR
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    get_current_ps_info(pindex, &flde, &psde);
+                    *fp++ = (MyOutputFloat) psde;
+                    n++;
+                }
+#endif
             break;
             
         case IO_ANNIHILATION_RADIATION:
             /* time integrated stream density in physical units */
+#if defined(GDE_DISTORTIONTENSOR) && !defined(GDE_LEAN)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = (MyOutputFloat) (P[pindex].annihilation * GDE_INITDENSITY(pindex));
+                    *fp++ = (MyOutputFloat) (P[pindex].analytic_caustics);
+                    *fp++ = (MyOutputFloat) (P[pindex].analytic_annihilation * GDE_INITDENSITY(pindex));
+                    n++;
+                }
+#endif
             break;
             
         case IO_LAST_CAUSTIC:
             /* extensive information on the last caustic the particle has passed */
+#ifdef OUTPUT_GDE_LASTCAUSTIC
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Time;
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Pos[0];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Pos[1];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Pos[2];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Vel[0];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Vel[1];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Vel[2];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_rho_normed_cutoff;
+                    
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_x[0];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_x[1];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_x[2];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_y[0];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_y[1];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_y[2];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_z[0];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_z[1];
+                    *fp++ = (MyOutputFloat) P[pindex].lc_Dir_z[2];
+                    
+                    *fp++ = (MyOutputFloat) P[pindex].lc_smear_x;
+                    *fp++ = (MyOutputFloat) P[pindex].lc_smear_y;
+                    *fp++ = (MyOutputFloat) P[pindex].lc_smear_z;
+                    n++;
+                }
+#endif
             break;
             
         case IO_SHEET_ORIENTATION:
             /* initial orientation of the CDM sheet where the particle started */
+#if defined(GDE_DISTORTIONTENSOR) && (!defined(GDE_LEAN) || defined(GDE_READIC))
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,0,0);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,0,1);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,0,2);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,1,0);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,1,1);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,1,2);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,2,0);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,2,1);
+                    *fp++ = (MyOutputFloat) GDE_VMATRIX(pindex,2,2);
+                    n++;
+                }
+#endif
             break;
             
         case IO_INIT_DENSITY:
             /* initial stream density in physical units  */
+#if defined(GDE_DISTORTIONTENSOR) && (!defined(GDE_LEAN) || defined(GDE_READIC))
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    if(All.ComovingIntegrationOn)
+                        *fp++ = GDE_INITDENSITY(pindex) / (GDE_TIMEBEGIN(pindex) * GDE_TIMEBEGIN(pindex) * GDE_TIMEBEGIN(pindex));
+                    else
+                        *fp++ = GDE_INITDENSITY(pindex);
+                    n++;
+                }
+#endif
             break;
             
         case IO_SECONDORDERMASS:
@@ -865,6 +1129,17 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
                     *fp++ = SphP[pindex].Abar;
                     n++;
                 }
+#endif
+            break;
+
+        case IO_TURB_DYNAMIC_COEFF:
+#ifdef TURB_DIFF_DYNAMIC
+            for (n = 0; n < pc; pindex++) {
+                if (P[pindex].Type == type) {
+                    *fp++ = SphP[pindex].TD_DynDiffCoeff;
+                    n++;
+                }
+            }
 #endif
             break;
 
@@ -962,33 +1237,52 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 
             
         case IO_RADGAMMA:
+#ifdef RADTRANSFER
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < N_RT_FREQ_BINS; k++)
+                        fp[k] = SphP[pindex].E_gamma[k];
+                    
+                    n++;
+                    fp += N_RT_FREQ_BINS;
+                }
+#endif
             break;
             
         case IO_RAD_ACCEL:
+#ifdef RT_RAD_PRESSURE_OUTPUT
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < 3; k++) {fp[k] = SphP[pindex].RadAccel[k];}                    
+                    n++;
+                    fp += 3;
+                }
+#endif
             break;
             
         case IO_EDDINGTON_TENSOR:
-            break;
-            
-        case IO_DMHSML:
-            break;
-            
-        case IO_DMDENSITY:
-            break;
-            
-        case IO_DMVELDISP:
-            break;
-            
-        case IO_DMHSML_V:
-            break;
-            
-        case IO_DMDENSITY_V:
+#ifdef RADTRANSFER
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    for(k = 0; k < 6; k++)
+                    {
+                        int kf;
+                        for(kf = 0; kf < N_RT_FREQ_BINS; kf++)
+                            fp[N_RT_FREQ_BINS*k + kf] = SphP[pindex].ET[kf][k];
+                    }
+                    n++;
+                    fp += 6*N_RT_FREQ_BINS;
+                }
+#endif
             break;
             
         case IO_CHEM:
             break;
         case IO_AGS_SOFT:		/* Adaptive Gravitational Softening: softening */
-#if defined(ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTGRAVSOFT)
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTGRAVSOFT)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -998,11 +1292,54 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 #endif
             break;
         case IO_AGS_RHO:        /* Adaptive Gravitational Softening: density */
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = PPP[pindex].AGS_Density;
+                    n++;
+                }
+#endif
             break;
         case IO_AGS_QPT:        /* quantum potential (Q) */
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    double d2rho = P[pindex].AGS_Gradients2_Density[0][0] + P[pindex].AGS_Gradients2_Density[1][1] + P[pindex].AGS_Gradients2_Density[2][2]; // laplacian
+                    double drho2 = P[pindex].AGS_Gradients_Density[0]*P[pindex].AGS_Gradients_Density[0] + P[pindex].AGS_Gradients_Density[1]*P[pindex].AGS_Gradients_Density[1] + P[pindex].AGS_Gradients_Density[2]*P[pindex].AGS_Gradients_Density[2];
+                    double AGS_QuantumPotential = (0.25*All.ScalarField_hbar_over_mass*All.ScalarField_hbar_over_mass / P[pindex].AGS_Density) * (d2rho - 0.5*drho2/P[pindex].AGS_Density);
+                    *fp++ = AGS_QuantumPotential;
+                    n++;
+                }
+#endif
+            break;
+        case IO_AGS_PSI_RE:        /* real part of wavefunction */
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+#if (DM_FUZZY > 0)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = P[pindex].AGS_Psi_Re * P[pindex].AGS_Density / P[pindex].Mass;
+                    n++;
+                }
+#endif
+#endif
+            break;
+        case IO_AGS_PSI_IM:        /* imaginary part of wavefunction */
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+#if (DM_FUZZY > 0)
+            for(n = 0; n < pc; pindex++)
+                if(P[pindex].Type == type)
+                {
+                    *fp++ = P[pindex].AGS_Psi_Im * P[pindex].AGS_Density / P[pindex].Mass;
+                    n++;
+                }
+#endif
+#endif
             break;
         case IO_AGS_ZETA:		/* Adaptive Gravitational Softening: zeta */
-#if defined(ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTZETA)
+#if defined(AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTZETA)
             for(n = 0; n < pc; pindex++)
                 if(P[pindex].Type == type)
                 {
@@ -1145,8 +1482,41 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
             }
 #endif
             break;
+
+    case IO_TURB_DIFF_COEFF:
+#ifdef TURB_DIFF_DYNAMIC
+        for (n = 0; n < pc; pindex++) {
+            if (P[pindex].Type == type) {
+                *fp++ = SphP[pindex].TD_DiffCoeff;
+                n++;
+            }
+        }
+#endif
+
+        break;
             
-            
+    case IO_DYNERROR:
+#ifdef IO_TURB_DIFF_DYNAMIC_ERROR
+        for (n = 0; n < pc; pindex++) {
+            if (P[pindex].Type == type) {
+                *fp++ = SphP[pindex].TD_DynDiffCoeff_error;
+                n++;
+            }
+        }
+#endif
+        break;
+
+    case IO_DYNERRORDEFAULT:
+#ifdef IO_TURB_DIFF_DYNAMIC_ERROR
+        for (n = 0; n < pc; pindex++) {
+            if (P[pindex].Type == type) {
+                *fp++ = SphP[pindex].TD_DynDiffCoeff_error_default;
+                n++;
+            }
+        }
+#endif
+        break;
+ 
         case IO_LASTENTRY:
             endrun(213);
             break;
@@ -1187,6 +1557,7 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_RAD_ACCEL:
         case IO_VORT:
         case IO_MG_ACCEL:
+        case IO_BH_ANGMOM:
             if(mode)
                 bytes_per_blockelement = 3 * sizeof(MyInputFloat);
             else
@@ -1229,6 +1600,11 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_HeIII:
         case IO_H2I:
         case IO_H2II:
+        case IO_CRATE:
+        case IO_HRATE:
+        case IO_NHRATE:
+        case IO_HHRATE:
+        case IO_MCRATE:
         case IO_HM:
         case IO_HD:
         case IO_DI:
@@ -1239,6 +1615,7 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_AGE:
         case IO_OSTAR:
         case IO_GRAINSIZE:
+        case IO_GRAINTYPE:
         case IO_DELAYTIME:
         case IO_HSMS:
         case IO_POT:
@@ -1247,6 +1624,7 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_SHEARCOEFF:
         case IO_TSTP:
         case IO_COSMICRAY_ENERGY:
+        case IO_COSMICRAY_KAPPA:
         case IO_DIVB:
         case IO_VRMS:
         case IO_VRAD:
@@ -1262,6 +1640,7 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_BHMASS:
         case IO_BHMASSALPHA:
         case IO_ACRB:
+        case IO_SINKRAD:
         case IO_BHMDOT:
         case IO_CAUSTIC_COUNTER:
         case IO_FLOW_DETERMINANT:
@@ -1276,6 +1655,8 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_AGS_SOFT:
         case IO_AGS_RHO:
         case IO_AGS_QPT:
+        case IO_AGS_PSI_RE:
+        case IO_AGS_PSI_IM:
         case IO_AGS_ZETA:
         case IO_AGS_OMEGA:
         case IO_AGS_CORR:
@@ -1293,21 +1674,16 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
         case IO_grDI:
         case IO_grDII:
         case IO_grHDI:
+        case IO_TURB_DYNAMIC_COEFF:
+        case IO_TURB_DIFF_COEFF:
+        case IO_DYNERROR:
+        case IO_DYNERRORDEFAULT:
             if(mode)
                 bytes_per_blockelement = sizeof(MyInputFloat);
             else
                 bytes_per_blockelement = sizeof(MyOutputFloat);
             break;
             
-            
-        case IO_DMHSML:
-        case IO_DMDENSITY:
-        case IO_DMVELDISP:
-        case IO_DMHSML_V:
-        case IO_DMDENSITY_V:
-            bytes_per_blockelement = sizeof(float);
-            break;
-
             
         case IO_IMF:
 #ifdef GALSF_SFR_IMF_VARIATION
@@ -1319,9 +1695,21 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
             break;
             
         case IO_RADGAMMA:
+#ifdef RADTRANSFER
+            if(mode)
+                bytes_per_blockelement = N_RT_FREQ_BINS * sizeof(MyInputFloat);
+            else
+                bytes_per_blockelement = N_RT_FREQ_BINS * sizeof(MyOutputFloat);
+#endif
             break;
             
         case IO_EDDINGTON_TENSOR:
+#ifdef RADTRANSFER
+            if(mode)
+                bytes_per_blockelement = (6*N_RT_FREQ_BINS) * sizeof(MyInputFloat);
+            else
+                bytes_per_blockelement = (6*N_RT_FREQ_BINS) * sizeof(MyOutputFloat);
+#endif
             break;
 
             
@@ -1333,6 +1721,8 @@ int get_bytes_per_blockelement(enum iofields blocknr, int mode)
                 bytes_per_blockelement = (NUM_METAL_SPECIES) * sizeof(MyOutputFloat);
 #endif
             break;
+
+            
             
             
         case IO_EOS_STRESS_TENSOR:
@@ -1458,6 +1848,7 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_RAD_ACCEL:
         case IO_VORT:
         case IO_MG_ACCEL:
+        case IO_BH_ANGMOM:
             values = 3;
             break;
             
@@ -1477,6 +1868,11 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_HeIII:
         case IO_H2I:
         case IO_H2II:
+        case IO_CRATE:
+        case IO_HRATE:
+        case IO_NHRATE:
+        case IO_HHRATE:
+        case IO_MCRATE:
         case IO_HM:
         case IO_HD:
         case IO_DI:
@@ -1487,6 +1883,7 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_AGE:
         case IO_OSTAR:
         case IO_GRAINSIZE:
+        case IO_GRAINTYPE:
         case IO_DELAYTIME:
         case IO_HSMS:
         case IO_POT:
@@ -1501,6 +1898,7 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_VDIV:
         case IO_VROT:
         case IO_COSMICRAY_ENERGY:
+        case IO_COSMICRAY_KAPPA:
         case IO_DIVB:
         case IO_ABVC:
         case IO_AMDC:
@@ -1511,6 +1909,7 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_BHMASS:
         case IO_BHMASSALPHA:
         case IO_ACRB:
+        case IO_SINKRAD:
         case IO_BHMDOT:
         case IO_BHPROGS:
         case IO_CAUSTIC_COUNTER:
@@ -1524,14 +1923,11 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_EOSYE:
         case IO_PRESSURE:
         case IO_INIT_DENSITY:
-        case IO_DMHSML:
-        case IO_DMDENSITY:
-        case IO_DMVELDISP:
-        case IO_DMHSML_V:
-        case IO_DMDENSITY_V:
         case IO_AGS_SOFT:
         case IO_AGS_RHO:
         case IO_AGS_QPT:
+        case IO_AGS_PSI_RE:
+        case IO_AGS_PSI_IM:
         case IO_AGS_ZETA:
         case IO_AGS_OMEGA:
         case IO_AGS_CORR:
@@ -1550,6 +1946,10 @@ int get_values_per_blockelement(enum iofields blocknr)
         case IO_grDI:
         case IO_grDII:
         case IO_grHDI:
+        case IO_TURB_DYNAMIC_COEFF:
+        case IO_TURB_DIFF_COEFF:
+        case IO_DYNERROR:
+        case IO_DYNERRORDEFAULT:
             values = 1;
             break;
 
@@ -1566,11 +1966,19 @@ int get_values_per_blockelement(enum iofields blocknr)
             break;
 
         case IO_EDDINGTON_TENSOR:
+#ifdef RADTRANSFER
+            values = (6*N_RT_FREQ_BINS);
+#else
             values = 0;
+#endif
             break;
             
         case IO_RADGAMMA:
+#ifdef RADTRANSFER
+            values = N_RT_FREQ_BINS;
+#else
             values = 0;
+#endif
             break;
             
         case IO_Z:
@@ -1580,7 +1988,7 @@ int get_values_per_blockelement(enum iofields blocknr)
             values = 0;
 #endif
             break;
-            
+
             
         case IO_IMF:
 #ifdef GALSF_SFR_IMF_VARIATION
@@ -1666,6 +2074,8 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
         case IO_AGS_SOFT:
         case IO_AGS_RHO:
         case IO_AGS_QPT:
+        case IO_AGS_PSI_RE:
+        case IO_AGS_PSI_IM:
         case IO_AGS_ZETA:
         case IO_AGS_OMEGA:
         case IO_AGS_CORR:
@@ -1700,6 +2110,11 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
         case IO_HeIII:
         case IO_H2I:
         case IO_H2II:
+        case IO_CRATE:
+        case IO_HRATE:
+        case IO_NHRATE:
+        case IO_HHRATE:
+        case IO_MCRATE:
         case IO_HM:
         case IO_HD:
         case IO_DI:
@@ -1723,6 +2138,7 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
         case IO_VROT:
         case IO_VORT:
         case IO_COSMICRAY_ENERGY:
+        case IO_COSMICRAY_KAPPA:
         case IO_COSMICRAY_ALFVEN:
         case IO_DIVB:
         case IO_ABVC:
@@ -1754,6 +2170,10 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
         case IO_grDI:
         case IO_grDII:
         case IO_grHDI:
+        case IO_TURB_DYNAMIC_COEFF:
+        case IO_TURB_DIFF_COEFF:
+        case IO_DYNERROR:
+        case IO_DYNERRORDEFAULT:
             for(i = 1; i < 6; i++)
                 typelist[i] = 0;
             return ngas;
@@ -1769,7 +2189,7 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
             if(i != 4)
                 typelist[i] = 0;
             return nstars;
-#endif
+#endif // BLACK_HOLES  
             break;
             
         case IO_OSTAR:
@@ -1779,16 +2199,19 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
             return nstars;
             break;
              
+#ifdef GRAIN_FLUID
         case IO_GRAINSIZE:
-            nngb = 0;
-            for(i = 0; i < 6; i++)
-            {
-                if(i == 0) typelist[i] = 0;
-                if(i == 4) typelist[i] = 0;
-                nngb += header.npart[i];
-            }
+            nngb=0;
+            for(i=0;i<6;i++) {if((1 << i) & (GRAIN_PTYPES)) {nngb+=header.npart[i];} else {typelist[i]=0;}}
             return nngb;
             break;
+
+        case IO_GRAINTYPE:
+            nngb=0;
+            for(i=0;i<6;i++) {if((1 << i) & (GRAIN_PTYPES)) {nngb+=header.npart[i];} else {typelist[i]=0;}}
+            return nngb;
+            break;
+#endif
 
 
         case IO_IMF:
@@ -1811,22 +2234,21 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
             break;
             
         case IO_HSMS:
-            for(i = 0; i < 6; i++)
-                if(i != 4)
-                    typelist[i] = 0;
+            for(i = 0; i < 6; i++) {if(i != 4) {typelist[i] = 0;}}
             return nstars;
             break;
             
         case IO_Z:
-            for(i = 0; i < 6; i++)
-                if(i != 0 && i != 4)
-                    typelist[i] = 0;
+            for(i = 0; i < 6; i++) {if(i != 0 && i != 4) {typelist[i] = 0;}}
             return ngas + nstars;
             break;
+
             
         case IO_BHMASS:
         case IO_BHMASSALPHA:
+        case IO_BH_ANGMOM:
         case IO_ACRB:
+        case IO_SINKRAD:
         case IO_BHMDOT:
         case IO_BHPROGS:
             for(i = 0; i < 6; i++)
@@ -1847,20 +2269,6 @@ long get_particles_in_block(enum iofields blocknr, int *typelist)
         case IO_INIT_DENSITY:
             for(i = 0; i < 6; i++)
                 if(((1 << i) & (GDE_TYPES)))
-                    nsel += header.npart[i];
-                else
-                    typelist[i] = 0;
-            return nsel;
-            break;
-            
-            
-        case IO_DMHSML:
-        case IO_DMDENSITY:
-        case IO_DMVELDISP:
-        case IO_DMHSML_V:
-        case IO_DMDENSITY_V:
-            for(i = 0; i < 6; i++)
-                if(((1 << i) & (FOF_PRIMARY_LINK_TYPES)))
                     nsel += header.npart[i];
                 else
                     typelist[i] = 0;
@@ -1904,21 +2312,33 @@ int blockpresent(enum iofields blocknr)
             
         case IO_NE:
         case IO_NH:
-#if defined(COOLING) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(COOLING) || defined(RADTRANSFER)
             return 1;
 #endif
             return 0;
             break;
             
         case IO_RADGAMMA:
+#if defined(RADTRANSFER)
+            return 1;
+#else
             return 0;
+#endif
             break;
             
         case IO_RAD_ACCEL:
+#if defined(RT_RAD_PRESSURE_OUTPUT)
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_HSMS:
+#if defined(SUBFIND)
+            return 1;
+#else
             return 0;
+#endif
             break;
             
         case IO_SFR:
@@ -1931,9 +2351,17 @@ int blockpresent(enum iofields blocknr)
 #endif
             return 0;
             break;
-            
+
         case IO_GRAINSIZE:
 #ifdef GRAIN_FLUID
+            return 1;
+#else
+            return 0;
+#endif
+            break;
+
+        case IO_GRAINTYPE:
+#ifdef PIC_MHD
             return 1;
 #else
             return 0;
@@ -1947,7 +2375,7 @@ int blockpresent(enum iofields blocknr)
 #endif
             return 0;
             break;
-            
+
             
         case IO_DELAYTIME:
 #ifdef GALSF_SUBGRID_WINDS
@@ -1959,7 +2387,7 @@ int blockpresent(enum iofields blocknr)
             
         case IO_HeI:
         case IO_HeII:
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_HE)
+#if defined(RT_CHEM_PHOTOION_HE)
             return 1;
 #else
             return 0;
@@ -1978,7 +2406,18 @@ int blockpresent(enum iofields blocknr)
         case IO_HM:
             return 0;
             break;
-            
+        case IO_CRATE:
+        case IO_HRATE:
+        case IO_NHRATE:
+        case IO_HHRATE:
+        case IO_MCRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            return 1;
+#else
+            return 0;
+#endif
+            break;        
+        
         case IO_HD:
         case IO_DI:
         case IO_DII:
@@ -1987,7 +2426,7 @@ int blockpresent(enum iofields blocknr)
             break;
             
         case IO_POT:
-#if defined(OUTPUT_POTENTIAL) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_AND_POTENTIAL)
+#if defined(OUTPUT_POTENTIAL)
             return 1;
 #else
             return 0;
@@ -2102,8 +2541,16 @@ int blockpresent(enum iofields blocknr)
             return 0;
             break;
 
-        case IO_COSMICRAY_ALFVEN:
+        case IO_COSMICRAY_KAPPA:
             return 0;
+            break;
+
+        case IO_COSMICRAY_ALFVEN:
+#ifdef COSMIC_RAYS_ALFVEN
+            return 1;
+#else
+            return 0;
+#endif
             break;
 
             
@@ -2176,10 +2623,31 @@ int blockpresent(enum iofields blocknr)
             return 0;
             break;
             
-            
+
+        case IO_BH_ANGMOM:
+#ifdef BH_FOLLOW_ACCRETED_ANGMOM
+            return 1;
+#else
+            return 0;
+#endif
+            break;
+
         case IO_ACRB:
+        case IO_SINKRAD:
+#ifdef BH_GRAVCAPTURE_FIXEDSINKRADIUS
+            return 1;
+#else
+            return 0;
+#endif
+            break;
+
         case IO_BHMASS:
         case IO_BHMASSALPHA:
+#ifdef BH_ALPHADISK_ACCRETION
+	    return 1;
+#else
+	    return 0;
+#endif	    
         case IO_BHMDOT:
 #ifdef BLACK_HOLES
             return 1;
@@ -2205,33 +2673,56 @@ int blockpresent(enum iofields blocknr)
                         
             
         case IO_TIDALTENSORPS:
+#ifdef OUTPUT_TIDAL_TENSOR
+            return 1;
+#else
             return 0;
-        case IO_GDE_DISTORTIONTENSOR:
-            return 0;
+#endif
             
+        case IO_GDE_DISTORTIONTENSOR:
         case IO_CAUSTIC_COUNTER:
+#ifdef GDE_DISTORTIONTENSOR
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_FLOW_DETERMINANT:
+#if defined(GDE_DISTORTIONTENSOR) && !defined(GDE_LEAN)
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_STREAM_DENSITY:
-            return 0;
-            
         case IO_PHASE_SPACE_DETERMINANT:
+#ifdef GDE_DISTORTIONTENSOR
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_ANNIHILATION_RADIATION:
+#if defined(GDE_DISTORTIONTENSOR) && !defined(GDE_LEAN)
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_LAST_CAUSTIC:
+#ifdef OUTPUT_GDE_LASTCAUSTIC
+            return 1;
+#else
             return 0;
+#endif
             
         case IO_SHEET_ORIENTATION:
-            return 0;
-            
         case IO_INIT_DENSITY:
+#if defined(GDE_DISTORTIONTENSOR) && (!defined(GDE_LEAN) || defined(GDE_READIC))
+            return 1;
+#else
             return 0;
+#endif
             
             
         case IO_SECONDORDERMASS:
@@ -2246,36 +2737,36 @@ int blockpresent(enum iofields blocknr)
 #else
             return 0;
 #endif
+
         case IO_PRESSURE:
-#ifdef EOS_GENERAL
-            return 1;
-#else
-            return 0;
-#endif
         case IO_EOSCS:
 #ifdef EOS_GENERAL
             return 1;
 #else
             return 0;
 #endif
+
         case IO_EOS_STRESS_TENSOR:
 #ifdef EOS_ELASTIC
             return 1;
 #else
             return 0;
 #endif
+
         case IO_EOSCOMP:
 #ifdef EOS_TILLOTSON
             return 1;
 #else
             return 0;
 #endif
+
         case IO_EOSABAR:
 #ifdef EOS_CARRIES_ABAR
             return 1;
 #else
             return 0;
 #endif
+
         case IO_EOSYE:
 #ifdef EOS_CARRIES_YE
             return 1;
@@ -2292,28 +2783,20 @@ int blockpresent(enum iofields blocknr)
 #else
             return 0;
 #endif
-
             
         case IO_EDDINGTON_TENSOR:
+#if defined(RADTRANSFER)
+            return 1;
+#else
             return 0;
-            
-        case IO_DMHSML:
-        case IO_DMDENSITY:
-        case IO_DMVELDISP:
-            return 0;
-            break;
-            
-        case IO_DMHSML_V:
-        case IO_DMDENSITY_V:
-            return 0;
-            break;
+#endif
             
         case IO_CHEM:
             return 0;
             break;
             
         case IO_AGS_SOFT:
-#if defined (ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTGRAVSOFT)
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTGRAVSOFT)
             return 1;
 #else
             return 0;
@@ -2321,15 +2804,29 @@ int blockpresent(enum iofields blocknr)
             break;
 
         case IO_AGS_RHO:
+        case IO_AGS_QPT:
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+            return 1;
+#else
             return 0;
+#endif
             break;
 
-        case IO_AGS_QPT:
+        case IO_AGS_PSI_RE:
+        case IO_AGS_PSI_IM:
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(DM_FUZZY)
+#if (DM_FUZZY > 0)
+            return 1;
+#else
             return 0;
+#endif
+#else
+            return 0;
+#endif
             break;
 
         case IO_AGS_ZETA:
-#if defined (ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTZETA)
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTZETA)
             return 1;
 #else
             return 0;
@@ -2337,25 +2834,12 @@ int blockpresent(enum iofields blocknr)
             break;
             
         case IO_AGS_OMEGA:
-            return 0;
-            break;
-            
         case IO_AGS_CORR:
-            return 0;
-            break;
-            
         case IO_AGS_NGBS:
-            return 0;
-            break;
-            
         case IO_MG_PHI:
-            return 0;
-            break;
-            
         case IO_MG_ACCEL:
             return 0;
             break;
-            
             
         case IO_grHI:
         case IO_grHII:
@@ -2388,8 +2872,24 @@ int blockpresent(enum iofields blocknr)
             return 0;
 #endif
             break;
-            
-            
+
+    case IO_TURB_DYNAMIC_COEFF:
+    case IO_TURB_DIFF_COEFF:
+#ifdef TURB_DIFF_DYNAMIC
+        return 1;
+#else
+        return 0;
+#endif
+        break;
+
+    case IO_DYNERRORDEFAULT:
+    case IO_DYNERROR:
+#ifdef IO_TURB_DIFF_DYNAMIC_ERROR
+        return 1;
+#else
+        return 0;
+#endif
+        break; 
         case IO_LASTENTRY:
             return 0;			/* will not occur */
     }
@@ -2456,6 +2956,21 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
         case IO_H2II:
             strncpy(label, "H2II", 4);
             break;
+        case IO_CRATE:
+            strncpy(label, "CRATE", 4);
+            break;
+        case IO_HRATE:
+            strncpy(label, "HRATE", 4);
+            break;   
+        case IO_NHRATE:
+            strncpy(label, "NHRATE", 4);
+            break;
+        case IO_HHRATE:
+            strncpy(label, "HHRATE", 4);
+            break;
+        case IO_MCRATE:
+            strncpy(label, "MCRATE", 4);
+            break;  
         case IO_HM:
             strncpy(label, "HM  ", 4);
             break;
@@ -2482,6 +2997,9 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
             break;
         case IO_GRAINSIZE:
             strncpy(label, "GRSZ", 4);
+            break;
+        case IO_GRAINTYPE:
+            strncpy(label, "GRTP", 4);
             break;
         case IO_DELAYTIME:
             strncpy(label, "DETI", 4);
@@ -2555,6 +3073,9 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
         case IO_COSMICRAY_ENERGY:
             strncpy(label, "CREG ", 4);
             break;
+        case IO_COSMICRAY_KAPPA:
+            strncpy(label, "CRK ", 4);
+            break;
         case IO_COSMICRAY_ALFVEN:
             strncpy(label, "CRAV ", 4);
             break;
@@ -2594,8 +3115,14 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
         case IO_BHMASSALPHA:
             strncpy(label, "BHMa", 4);
             break;
+        case IO_BH_ANGMOM:
+            strncpy(label, "BHmJ", 4);
+            break;
         case IO_ACRB:
             strncpy(label, "ACRB", 4);
+            break;
+        case IO_SINKRAD:
+            strncpy(label, "SRAD", 4);
             break;
         case IO_BHMDOT:
             strncpy(label, "BHMD", 4);
@@ -2672,21 +3199,6 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
         case IO_EDDINGTON_TENSOR:
             strncpy(label, "ET", 4);
             break;
-        case IO_DMHSML:
-            strncpy(label, "DMHS", 4);
-            break;
-        case IO_DMDENSITY:
-            strncpy(label, "DMDE", 4);
-            break;
-        case IO_DMVELDISP:
-            strncpy(label, "DMVD", 4);
-            break;
-        case IO_DMHSML_V:
-            strncpy(label, "VDMH", 4);
-            break;
-        case IO_DMDENSITY_V:
-            strncpy(label, "VDMD", 4);
-            break;
         case IO_CHEM:
             strncpy(label, "CHEM", 4);
             break;
@@ -2698,6 +3210,12 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
             break;
         case IO_AGS_QPT:
             strncpy(label, "AQPT", 4);
+            break;
+        case IO_AGS_PSI_RE:
+            strncpy(label, "PSIR", 4);
+            break;
+        case IO_AGS_PSI_IM:
+            strncpy(label, "PSII", 4);
             break;
         case IO_AGS_ZETA:
             strncpy(label, "AGSZ", 4);
@@ -2756,7 +3274,18 @@ void get_Tab_IO_Label(enum iofields blocknr, char *label)
         case IO_grHDI:
             strncpy(label, "gHDI", 4);
             break;
-            
+        case IO_TURB_DYNAMIC_COEFF:
+            strncpy(label, "tdyn", 4);
+            break;
+        case IO_TURB_DIFF_COEFF:
+            strncpy(label, "turb", 4);
+            break;
+        case IO_DYNERROR:
+            strncpy(label, "derr", 4);
+            break;
+        case IO_DYNERRORDEFAULT:
+            strncpy(label, "derd", 4);
+            break; 
             
         case IO_LASTENTRY:
             endrun(217);
@@ -2825,6 +3354,41 @@ void get_dataset_name(enum iofields blocknr, char *buf)
         case IO_H2II:
             strcpy(buf, "H2II");
             break;
+        case IO_CRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            strcpy(buf, "CoolingRate");
+#else
+            strcpy(buf, "CRATE");
+#endif
+            break;
+        case IO_HRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            strcpy(buf, "HeatingRate");
+#else
+            strcpy(buf, "HRATE");
+#endif
+            break;
+        case IO_NHRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            strcpy(buf, "NetHeatingRateQ");
+#else
+            strcpy(buf, "NHRATE");
+#endif
+            break;
+        case IO_HHRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            strcpy(buf, "HydroHeatingRate");
+#else
+            strcpy(buf, "HHRATE");
+#endif
+            break;
+        case IO_MCRATE:
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+            strcpy(buf, "MetalCoolingRate");
+#else
+            strcpy(buf, "MCRATE");
+#endif
+            break;        
         case IO_HM:
             strcpy(buf, "HM");
             break;
@@ -2854,6 +3418,9 @@ void get_dataset_name(enum iofields blocknr, char *buf)
             break;
         case IO_GRAINSIZE:
             strcpy(buf, "GrainSize");
+            break;
+        case IO_GRAINTYPE:
+            strcpy(buf, "PICParticleType");
             break;
         case IO_HSMS:
             strcpy(buf, "StellarSmoothingLength");
@@ -2924,6 +3491,9 @@ void get_dataset_name(enum iofields blocknr, char *buf)
         case IO_COSMICRAY_ENERGY:
             strcpy(buf, "CosmicRayEnergy");
             break;
+        case IO_COSMICRAY_KAPPA:
+            strcpy(buf, "CosmicRayDiffusivity");
+            break;
         case IO_COSMICRAY_ALFVEN:
             strcpy(buf, "CosmicRayAlfvenEnergyPM");
             break;
@@ -2963,8 +3533,14 @@ void get_dataset_name(enum iofields blocknr, char *buf)
         case IO_BHMASSALPHA:
             strcpy(buf, "BH_Mass_AlphaDisk");
             break;
+        case IO_BH_ANGMOM:
+            strcpy(buf, "BH_Specific_AngMom");
+            break;
         case IO_ACRB:
             strcpy(buf, "BH_AccretionLength");
+            break;
+        case IO_SINKRAD:
+            strcpy(buf, "SinkRadius");
             break;
         case IO_BHMDOT:
             strcpy(buf, "BH_Mdot");
@@ -2973,7 +3549,7 @@ void get_dataset_name(enum iofields blocknr, char *buf)
             strcpy(buf, "BH_NProgs");
             break;
         case IO_TIDALTENSORPS:
-            strcpy(buf, "TidalTensorPS");
+            strcpy(buf, "TidalTensor");
             break;
         case IO_GDE_DISTORTIONTENSOR:
             strcpy(buf, "DistortionTensorPS");
@@ -3035,21 +3611,6 @@ void get_dataset_name(enum iofields blocknr, char *buf)
         case IO_EDDINGTON_TENSOR:
             strcpy(buf, "EddingtonTensor");
             break;
-        case IO_DMHSML:
-            strcpy(buf, "DM Hsml");
-            break;
-        case IO_DMDENSITY:
-            strcpy(buf, "DM Density");
-            break;
-        case IO_DMVELDISP:
-            strcpy(buf, "DM Velocity Dispersion");
-            break;
-        case IO_DMHSML_V:
-            strcpy(buf, "DM Hsml Voronoi");
-            break;
-        case IO_DMDENSITY_V:
-            strcpy(buf, "DM Density Voronoi");
-            break;
         case IO_CHEM:
             strcpy(buf, "ChemicalAbundances");
             break;
@@ -3061,6 +3622,12 @@ void get_dataset_name(enum iofields blocknr, char *buf)
             break;
         case IO_AGS_QPT:
             strcpy(buf, "AGS-QuantumPotentialQ");
+            break;
+        case IO_AGS_PSI_RE:
+            strcpy(buf, "WavefunctionPsi-Real");
+            break;
+        case IO_AGS_PSI_IM:
+            strcpy(buf, "WavefunctionPsi-Imag");
             break;
         case IO_AGS_ZETA:
             strcpy(buf, "AGS-Zeta");
@@ -3119,7 +3686,18 @@ void get_dataset_name(enum iofields blocknr, char *buf)
         case IO_grHDI:
             strcpy(buf, "GrackleHDI");
             break;
-            
+        case IO_TURB_DYNAMIC_COEFF:
+            strcpy(buf, "DynSmagCoeff");
+            break;
+        case IO_TURB_DIFF_COEFF:
+            strcpy(buf, "TurbDiffCoeff");
+            break;
+        case IO_DYNERROR:
+            strcpy(buf, "DynamicError");
+            break;
+        case IO_DYNERRORDEFAULT:
+            strcpy(buf, "DynamicErrorDefault");
+            break;
         case IO_LASTENTRY:
             endrun(218);
             break;
@@ -3162,7 +3740,6 @@ void write_file(char *fname, int writeTask, int lastTask)
 #endif
     
 #define SKIP  {my_fwrite(&blksize,sizeof(int),1,fd);}
-    
     
     /* determine particle numbers of each type in file */
     
@@ -3774,8 +4351,7 @@ size_t my_fread(void *ptr, size_t size, size_t nmemb, FILE * stream)
     return nread;
 }
 
-/** This is so we don't have to preface every printf call with the if
- statement to only make it print once. */
+/** This is so we don't have to preface every printf call with the if statement to only make it print once. */
 void mpi_printf(const char *fmt, ...)
 {
     if(ThisTask == 0)
@@ -3783,14 +4359,11 @@ void mpi_printf(const char *fmt, ...)
         va_list l;
         va_start(l, fmt);
         vprintf(fmt, l);
-#ifndef IO_REDUCED_MODE
-        fflush(stdout);
-#endif
         va_end(l);
     }
 }
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_READ_FOF) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
+#if defined(IO_SUBFIND_READFOF_FROMIC)
 int io_compare_P_ID(const void *a, const void *b)
 {
     if(((struct particle_data *) a)->ID < (((struct particle_data *) b)->ID))

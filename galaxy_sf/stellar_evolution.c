@@ -21,8 +21,8 @@
 double evaluate_light_to_mass_ratio(double stellar_age_in_gyr, int i)
 {
     double lum=1; if(stellar_age_in_gyr < 0.01) {lum=1000;} // default to a dumb imf-averaged 'young/high-mass' vs 'old/low-mass' distinction 
-#ifdef SINGLE_STAR_FORMATION // calculate single-star luminosity (and convert to solar luminosity-to-mass ratio, which this output assumes) 
-    lum=calculate_individual_stellar_luminosity(0, P[i].Mass, i) / P[i].Mass * (All.UnitEnergy_in_cgs / (All.UnitTime_in_s * SOLAR_LUM)) / (All.UnitMass_in_g / (All.HubbleParam * SOLAR_MASS));
+#ifdef SINGLE_STAR_SINK_DYNAMICS // calculate single-star luminosity (and convert to solar luminosity-to-mass ratio, which this output assumes) 
+    lum=calculate_individual_stellar_luminosity(0, P[i].BH_Mass, i) / P[i].BH_Mass * (All.UnitEnergy_in_cgs / (All.UnitTime_in_s * SOLAR_LUM)) / (All.UnitMass_in_g / (All.HubbleParam * SOLAR_MASS));
 #endif
     if(stellar_age_in_gyr<0.033) {lum*=calculate_relative_light_to_mass_ratio_from_imf(stellar_age_in_gyr,i);} // account for IMF variation model [if used]
     return lum;
@@ -34,8 +34,8 @@ double evaluate_light_to_mass_ratio(double stellar_age_in_gyr, int i)
 double calculate_individual_stellar_luminosity(double mdot, double mass, long i)
 {
     double lum = 0;
-#ifdef SINGLE_STAR_FORMATION
-    double c_code = C / All.UnitVelocity_in_cm_per_s;
+#ifdef SINGLE_STAR_SINK_DYNAMICS
+    double c_code = C_LIGHT_CODE;
     double m_solar = mass * All.UnitMass_in_g / (All.HubbleParam * SOLAR_MASS);
     /* if below the deuterium burning limit, just use the potential energy efficiency at the surface of a jupiter-density object */
     double rad_eff_protostar = 5.0e-7;
@@ -43,24 +43,9 @@ double calculate_individual_stellar_luminosity(double mdot, double mass, long i)
     lum = rad_eff_protostar * mdot * c_code*c_code;
     /* now for pre-main sequence, need to also check the mass-luminosity relation */
     double lum_sol = 0;
-    if(m_solar >= 0.012)
-    {
-        if(m_solar < 0.43) {lum_sol = 0.185 * m_solar*m_solar;}
-        else if(m_solar < 2.) {lum_sol = m_solar*m_solar*m_solar*m_solar;}
-        else if(m_solar < 53.9) {lum_sol = 1.5 * m_solar*m_solar*m_solar * sqrt(m_solar);}
-        else {lum_sol = 32000. * m_solar;}
-    }
-    if(i > 0)
-    {
-        // account for pre-main sequence evolution //
-        if(P[i].Type == 5)
-        {
-            double T4000_4 = pow(m_solar , 0.55); // protostellar temperature along Hayashi track
-        }
-    }
     lum_sol *= SOLAR_LUM / (All.UnitEnergy_in_cgs / All.UnitTime_in_s);
     lum += lum_sol;
-#endif
+#endif    
     return lum;
 }
 
@@ -81,7 +66,7 @@ double calculate_relative_light_to_mass_ratio_from_imf(double stellar_age_in_gyr
 }
 
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || (defined(FLAG_NOT_IN_PUBLIC_CODE) && defined(GALSF))
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || (defined(RT_CHEM_PHOTOION) && defined(GALSF))
 double particle_ionizing_luminosity_in_cgs(long i)
 {
     double lm_ssp=0;
@@ -92,7 +77,7 @@ double particle_ionizing_luminosity_in_cgs(long i)
         if(star_age >= 0.02) return 0; // skip since old stars don't contribute
         if(star_age < 0.0035) {lm_ssp=500.;} else {double log_age=log10(star_age/0.0035); lm_ssp=470.*pow(10.,-2.24*log_age-4.2*log_age*log_age) + 60.*pow(10.,-3.6*log_age);}
         lm_ssp *= calculate_relative_light_to_mass_ratio_from_imf(star_age, i);
-#ifdef SINGLE_STAR_FORMATION /* use effective temperature as a function of stellar mass and size to get ionizing photon production */
+#ifdef SINGLE_STAR_SINK_DYNAMICS /* use effective temperature as a function of stellar mass and size to get ionizing photon production */
         double l_sol = bh_lum_bol(0,P[i].Mass,i) * (All.UnitEnergy_in_cgs / (All.UnitTime_in_s * SOLAR_LUM)); // L/Lsun
         double m_sol = P[i].Mass * (All.UnitMass_in_g / (All.HubbleParam * SOLAR_MASS)); // M/Msun
         double r_sol = pow(m_sol, 0.738); // R/Rsun
@@ -122,7 +107,7 @@ double particle_ionizing_luminosity_in_cgs(long i)
     of the ejecta for the event[s] of interest. Mass [Msne] and velocity [SNe_v_ejecta] should
     be in code units. yields[k] should be defined for all metal species [k], and in dimensionless units
     (mass fraction of the ejecta in that species). */
-void particle2in_addFB_fromstars(struct addFBdata_in *in, int i, int fb_loop_iteration)
+void particle2in_addFB_fromstars(struct addFB_evaluate_data_in_ *in, int i, int fb_loop_iteration)
 {
 #if defined(GALSF_FB_MECHANICAL) || defined(GALSF_FB_THERMAL)
     if(P[i].SNe_ThisTimeStep<=0) {in->Msne=0; return;} // no event

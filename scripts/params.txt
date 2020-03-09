@@ -1,10 +1,12 @@
 %-------------------------------------------------------------------------
 %----  This file contains the input parameters needed at run-time for 
-%       simulations. It is based on and closely resembles the GADGET-3
-%       parameterfile (format of which and parsing routines written by 
-%       Volker Springel [volker.springel@h-its.org]). It has been updated
+%       simulations. It is based on and (intentionally) closely resembles
+%       the GADGET-2/3 and AREPO parameterfile formats (format and parsing
+%       routines written by Volker Springel). It has been updated
 %       with new naming conventions and additional variables as needed by 
-%       Phil Hopkins [phopkins@caltech.edu] for GIZMO.
+%       Phil Hopkins [phopkins@caltech.edu] for GIZMO. This is a template:
+%       please see the GIZMO User Guide for documentation which explains
+%       the actual meaning and function of every variable here.
 %-------------------------------------------------------------------------
 
 %----  Relevant files (filenames and directories)
@@ -77,6 +79,8 @@ MinGasTemp      10.	    % don't set <10 in explicit feedback runs, otherwise 0
 DesNumNgb               32      % domain-reconstruction kernel number: 32 standard, 60-114 for quintic
 MaxHsml                 1.0e10  % minimum gas kernel length (some very large value to prevent errors)
 MinGasHsmlFractional    0       % minimum kernel length relative to gas force softening (<= 1)
+%----- adaptive grav softening or other kernel-interactions for non-gas elements
+AGS_DesNumNgb             32  % neighbor number for calculating interaction kernel
 
 
 %---- Gravitational softening lengths 
@@ -98,8 +102,6 @@ SofteningDiskMaxPhys    0.075
 SofteningBulgeMaxPhys   0.250 
 SofteningStarsMaxPhys   0.0005 
 SofteningBndryMaxPhys   0.0005 
-%----- parameters for adaptive gravitational softening 
-AGS_DesNumNgb           32  % neighbor number for calculating adaptive gravsoft
 
 
 
@@ -141,6 +143,11 @@ Grain_Internal_Density      1.0     % internal/material density of grains in g/c
 Grain_Size_Min              1.e-6   % minimum grain size in cm
 Grain_Size_Max              1.e-4   % maximum grain size in cm
 Grain_Size_Spectrum_Powerlaw  0.5   % power-law distribution of grain sizes (dm/dlnr~r^x)
+%-------------- parameters for grain-grain collisions/scattering/sticking/shattering (GRAIN_COLLISONS on)
+Grain_InteractionRenormalization 1     % coefficient to re-normalize cross-section (otherwise hard-sphere assumed; default=1)
+Grain_InteractionVelocityScale 0       % velocity [code units]: if>0, cross-section scales ~1/(1+(v/v0)^4) above this "v0"
+Grain_DissipationFactor 0              % 0=elastic, 1=pure dissipative (fractional dissipation of kinetic energy in event)
+Grain_KickPerCollision  0              % velocity 'kick' [code units] per collision (this^2=specific energy/mass released)
 
 
 %-------------------------------------------------------------------------
@@ -200,6 +207,7 @@ SeedBlackHoleMass            1.0e-7 	% initial mass (on-the-fly or single galaxy
 SeedAlphaDiskMass            0.0        % initial mass in the alpha disk (BH_ALPHADISK_ACCRETION)
 SeedBlackHoleMinRedshift     2.0        % minimum redshift where new BH particles are seeded (lower-z ceases seeding)
 SeedBlackHoleMassSigma       0.5        % lognormal standard deviation (in dex) in initial BH seed masses
+SeedBlackHolePerUnitMass     1.e-4      % stellar mass (code unit) per BH seed (BH_SEED_FROM_LOCALGAS)
 %----- (specific options for on-the-fly friends-of-friends based BH seeding: FOF on)
 MinFoFMassForNewSeed         10.	    % minimum mass of FOF group (stars or DM) to get seed, in code units
 TimeBetOnTheFlyFoF           1.01       % time (in code units, e.g. scale-factor) between on-the-fly FOF searches
@@ -213,9 +221,10 @@ BlackHoleRadiativeEfficiency 0.1        % radiative efficiency (for accretion an
 BlackHoleFeedbackFactor      1.0	    % generic feedback strength multiplier 
 BH_FluxMomentumFactor        1.0	    % multiply radiation pressure (BH_PHOTONMOMENTUM) 
 BAL_f_accretion              0.5        % fraction of gas swallowed by BH (BH_WIND options)
-BAL_v_outflow                30000	    % velocity (km/s) of BAL outflow (BH_WIND options)
+BAL_v_outflow                30000	    % velocity (code units) of BAL outflow (BH_WIND options)
 BAL_internal_temperature     1.0e4      % internal temperature (K) of BAL outflow (BH_WIND_SPAWN)
 BAL_wind_particle_mass       1.e-10     % mass of 'virtual wind particles' in code units (BH_WIND_SPAWN)
+BH_CosmicRay_Injection_Efficiency 0.1   % fraction of accretion energy into cosmic rays (BH_COSMIC_RAYS)
 
 
 %-------------------------------------------------------------------------
@@ -241,7 +250,6 @@ ST_SolWeight   1.0      % fractional wt of solenoidal modes (wt*curl + (1-wt)*di
 ST_AmplFac     1.0      % multiplies turb amplitudes
 ST_SpectForm   2        % driving pwr-spec: 0=Ek~const; 1=sharp-peak at kc; 2=Ek~k^(-5/3); 3=Ek~k^-2
 ST_Seed        42       % random number seed for modes (so you can reproduce it)
-IsoSoundSpeed  1.0      % initializes gas sound speed in box to this value
 TimeBetTurbSpectrum 0.5 % time (code units) between evaluations of turb pwrspec
 
 
@@ -252,6 +260,15 @@ TimeBetTurbSpectrum 0.5 % time (code units) between evaluations of turb pwrspec
 %-------------- Parameters for non-standard or time-dependent Gravity/Dark Energy/Expansion (GR_TABULATED_COSMOLOGY on)
 DarkEnergyConstantW       -1        % time-independent DE parameter w, used only if no table
 TabulatedCosmologyFile    CosmoTbl  % table with cosmological parameters
+
+%-------------- Parameters for self-interacting dark matter (DM_SIDM on)
+DM_InteractionCrossSection 1        % cross-section per unit mass in cm^2/g (normalized at 1 km/s, if vel-dependent)
+DM_InteractionVelocityScale 0       % velocity [code units]: if>0, cross-section scales ~1/(1+(v/v0)^4) above this "v0"
+DM_DissipationFactor 0              % 0=elastic, 1=pure dissipative (fractional dissipation of kinetic energy in event)
+DM_KickPerCollision  0              % velocity 'kick' [code units] per collision (this^2=specific energy/mass released)
+
+%-------------- Parameters for scalar-field dark matter (DM_FUZZY on)
+FuzzyDM_Mass_in_eV 1e-22            % boson mass in eV for SFDM/Fuzzy DM module
 
 
 %-------------------------------------------------------------

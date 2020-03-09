@@ -16,9 +16,9 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
- * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (new variables, 
- * and different naming conventions for some old variables)
+ * Volker Springel. The code has been modified
+ * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (many new variables,
+ * structures, and different naming conventions for some old variables)
  */
 
 
@@ -56,7 +56,7 @@
 
 #define DO_PREPROCESSOR_EXPAND_(VAL)  VAL ## 1
 #define EXPAND_PREPROCESSOR_(VAL)     DO_PREPROCESSOR_EXPAND_(VAL) /* checks for a NON-ZERO value of this parameter */
-
+#define CHECK_IF_PREPROCESSOR_HAS_NUMERICAL_VALUE_(VAL) !(EXPAND_PREPROCESSOR_(VAL) == 1) /* returns True if a non-zero int value of VAL is set */
 
 #if !defined(SLOPE_LIMITER_TOLERANCE)
 #if defined(AGGRESSIVE_SLOPE_LIMITERS)
@@ -67,7 +67,7 @@
 #endif
 
 #ifndef DISABLE_SPH_PARTICLE_WAKEUP
-#if (SLOPE_LIMITER_TOLERANCE > 0)
+#if ((SLOPE_LIMITER_TOLERANCE > 0) && !defined(SINGLE_STAR_SINK_DYNAMICS))
 #define WAKEUP   4.1            /* allows 2 timestep bins within kernel */
 #else 
 #define WAKEUP   2.1            /* allows only 1-separated timestep bins within kernel */
@@ -121,8 +121,6 @@
 
 
 
-
-
 #if (defined(HYDRO_DENSITY_SPH) || defined(HYDRO_PRESSURE_SPH)) && !defined(HYDRO_SPH)
 #define HYDRO_SPH               /* master flag for SPH: must be enabled if any SPH method is used */
 #endif
@@ -166,8 +164,8 @@
 #define BOX_SHEARING_Q SHEARING_BOX_Q
 #endif
 #ifdef ANALYTIC_GRAVITY
-#if !(EXPAND_PREPROCESSOR_(ANALYTIC_GRAVITY) == 1)
-#define GRAVITY_ANALYTIC 1
+#if CHECK_IF_PREPROCESSOR_HAS_NUMERICAL_VALUE_(ANALYTIC_GRAVITY)
+#define GRAVITY_ANALYTIC ANALYTIC_GRAVITY
 #else
 #define GRAVITY_ANALYTIC
 #endif
@@ -180,24 +178,38 @@
 #include "eos/eos.h"
 
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_X) || defined(FLAG_NOT_IN_PUBLIC_CODE)
-#ifndef ADAPTIVE_GRAVSOFT_FORALL
-#define ADAPTIVE_GRAVSOFT_FORALL 100000
-#endif
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(DM_FUZZY)
+#define AGS_FACE_CALCULATION_IS_ACTIVE
 #endif
 
 
-
-
-
-#if (defined(COOLING) && defined(GALSF) && defined(GALSF_FB_MECHANICAL)) && !defined(FIRE_UNPROTECT_FROZEN)
-#define PROTECT_FROZEN_FIRE
+#if defined(GRAIN_COLLISIONS)
+#define DM_SIDM 8 /* use the SIDM module to handle scattering of otherwise-collisionless particles against each other -- set to Particle Type=3 here */
 #endif
+#if defined(PIC_MHD)
+#ifdef GRAIN_FLUID
+#define GRAIN_FLUID_AND_PIC_BOTH_DEFINED /* keyword used later to know what we need to read in */
+#else
+#define GRAIN_FLUID
+#endif
+#ifndef GRAIN_LORENTZFORCE
+#define GRAIN_LORENTZFORCE
+#endif
+#ifndef GRAIN_BACKREACTION
+#define GRAIN_BACKREACTION
+#endif
+#endif
+
+#if defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(DM_FUZZY) || defined(AGS_FACE_CALCULATION_IS_ACTIVE) || defined(DM_SIDM)
+#define AGS_HSML_CALCULATION_IS_ACTIVE
+#endif
+
+
+
 
 #ifdef PROTECT_FROZEN_FIRE
 #define GALSF_USE_SNE_ONELOOP_SCHEME // set to use the 'base' FIRE-2 SNe coupling. if commented out, will user newer version that more accurately manages the injected energy with neighbors moving to inject a specific target
 #endif
-
 
 
 
@@ -210,29 +222,86 @@
 
 
 
-#ifdef SINGLE_STAR_FORMATION
+
+#ifdef SINGLE_STAR_SINK_DYNAMICS_MG_DG_TEST_PACKAGE /* bunch of options -NOT- strictly required here, but this is a temporary convenience block */
+#define SINGLE_STAR_SINK_DYNAMICS
+#define HERMITE_INTEGRATION 32 // bitflag for which particles to do 4th-order Hermite integration
+#define ADAPTIVE_GRAVSOFT_FORGAS
+#define GRAVITY_ACCURATE_FEWBODY_INTEGRATION
+#define BH_RETURN_ANGMOM_TO_GAS
+#define SINGLE_STAR_TIMESTEPPING 0
+#define SINGLE_STAR_ACCRETION 12
+#define SINGLE_STAR_SINK_FORMATION (0+1+2+4+8+16+32) // 0=density threshold, 1=virial criterion, 2=convergent flow, 4=local extremum, 8=no sink in kernel, 16=not falling into sink, 32=hill (tidal) criterion
+#define BH_ACCRETE_NEARESTFIRST
+#define DEVELOPER_MODE
+#define IO_SUPPRESS_TIMEBIN_STDOUT 14 //only prints outputs to log file if the highest active timebin index is within n of the highest timebin (dt_bin=2^(-N)*dt_bin,max)
+#define BH_OUTPUT_GASSWALLOW //save accretion histories
+#ifdef SLOPE2_SINKS //Slope2 sinks, this should give dN/dM~M^-2 in isoT sims
+#define BH_DEBUG_DISABLE_MERGERS
+#define BH_ALPHADISK_ACCRETION (1.2)
+#else
+#define BH_ALPHADISK_ACCRETION (1.0e6)
+#endif
+#ifdef MAGNETIC
+#define MHD_CONSTRAINED_GRADIENT 1
+#endif
+#ifdef RT_INFRARED
+#define COOL_LOWTEMP_THIN_ONLY // Don't want to double-count trapping of radiation if we're doing it self-consistently
+#endif
+#if (defined(COOLING) && !defined(COOL_LOWTEMP_THIN_ONLY))
+#define RT_USE_TREECOL_FOR_NH 6 
+#endif
+#ifdef COOLING
+#define EOS_SUBSTELLAR_ISM
+#endif
+#endif // SINGLE_STAR_SINK_DYNAMICS_MG_DG_TEST_PACKAGE
+
+
+#ifdef SINGLE_STAR_SINK_DYNAMICS
 #define GALSF // master switch needed to enable various frameworks
-#define GALSF_SFR_VIRIAL_SF_CRITERION 2 // only allow star formation in virialized sub-regions meeting Jeans threshold
 #define METALS  // metals should be active for stellar return
 #define BLACK_HOLES // need to have black holes active since these are our sink particles
-#define GALSF_SFR_IMF_VARIATION // save extra information about sinks when they form
-#ifdef SINGLE_STAR_ACCRETION
-#define BH_SWALLOWGAS // need to swallow gas [part of sink model]
-#define BH_GRAVCAPTURE_GAS // use gravitational capture swallow criterion for resolved gravitational capture
-#if (SINGLE_STAR_ACCRETION > 0)
-#define BH_ALPHADISK_ACCRETION // swallowed gas goes to disk
-#endif
-#if (SINGLE_STAR_ACCRETION > 1)
-#define BH_BONDI 0 // use Bondi accretion for diffuse gas
-#endif
-#if (SINGLE_STAR_ACCRETION > 2)
-#define BH_SUBGRIDBHVARIABILITY // model sub-grid [unresolved] variability in accretion rates for Bondi
-#endif
-#endif
 #define BH_CALC_DISTANCES // calculate distance to nearest sink in gravity tree
-//#GALSF_SFR_IMF_VARIATION         # determines the stellar IMF for each particle from the Guszejnov/Hopkins/Hennebelle/Chabrier/Padoan theory
-// if not using grackle modules, need to make sure appropriate cooling is enabled
-#if defined(COOLING) && !defined(COOL_GRACKLE)
+
+#if (SINGLE_STAR_SINK_FORMATION & 1) // figure out flags needed for the chosen sink formation model
+#define GALSF_SFR_VIRIAL_SF_CRITERION 2
+#endif
+#if (SINGLE_STAR_SINK_FORMATION & 16)
+#ifndef SINGLE_STAR_FIND_BINARIES
+#define SINGLE_STAR_FIND_BINARIES
+#endif
+#endif
+#if (SINGLE_STAR_SINK_FORMATION & 32)
+#define GALSF_SFR_TIDAL_HILL_CRITERION
+#endif
+
+#ifdef SINGLE_STAR_ACCRETION // figure out flags needed for the chosen sink accretion model
+#define BH_SWALLOWGAS // need to swallow gas [part of sink model]
+#ifndef BH_ALPHADISK_ACCRETION
+#define BH_ALPHADISK_ACCRETION (2.) // all models will use a 'reservoir' of some kind to smooth out accretion rates (and represent unresolved disk)
+#endif
+#if (SINGLE_STAR_ACCRETION <= 8)
+#define BH_GRAVACCRETION (SINGLE_STAR_ACCRETION) // use one of these pre-built accretion models
+#endif
+#if (SINGLE_STAR_ACCRETION == 9)
+#define BH_BONDI 0 // use 'normal' Bondi-Hoyle accretion rate
+#endif
+#if (SINGLE_STAR_ACCRETION == 10)
+#define BH_BONDI 1 // use Bondi rate ignoring local relative velocities
+#endif
+#if (SINGLE_STAR_ACCRETION == 11)
+#define BH_GRAVCAPTURE_GAS // use gravitational capture swallow criterion for resolved gravitational capture
+#endif
+#if (SINGLE_STAR_ACCRETION == 12)
+#define BH_GRAVCAPTURE_GAS
+#define BH_GRAVCAPTURE_FIXEDSINKRADIUS // modify grav capture to Bate-style, fixed (in time) sink radius based on SF neighbor distance, plus angular momentum criterion
+#endif
+#endif
+
+
+
+
+#if defined(COOLING) && !defined(COOL_GRACKLE) // if not using grackle modules, need to make sure appropriate cooling is enabled
 #ifndef COOL_LOW_TEMPERATURES
 #define COOL_LOW_TEMPERATURES // make sure low-temperature cooling is enabled!
 #endif
@@ -240,12 +309,24 @@
 #define COOL_METAL_LINES_BY_SPECIES // metal-based cooling enabled
 #endif
 #endif
-#endif // SINGLE_STAR_FORMATION
+
+#endif // SINGLE_STAR_SINK_DYNAMICS
 
 
 
+#ifdef GRAVITY_ACCURATE_FEWBODY_INTEGRATION /* utility flag to enable a few different extra-conservative time-integration flags for gravity */
+#define GRAVITY_HYBRID_OPENING_CRIT // use both Barnes-Hut + relative tree opening criterion
+#define STOP_WHEN_BELOW_MINTIMESTEP // stop when below min timestep to prevent bad timestepping
+#define TIDAL_TIMESTEP_CRITERION // use tidal tensor timestep criterion
+#define LONG_INTEGER_TIME // timestep hierarchy can be very deep in these problems; want to be able to follow brief close encounters
+#endif
 
 
+#if (SINGLE_STAR_TIMESTEPPING > 0) /* if single-star timestepping is on, need to make sure the binary-identification flag is active */
+#ifndef SINGLE_STAR_FIND_BINARIES
+#define SINGLE_STAR_FIND_BINARIES
+#endif
+#endif
 
 #ifdef MHD_CONSTRAINED_GRADIENT
 /* make sure mid-point gradient calculation for cleaning terms is enabled */
@@ -277,55 +358,127 @@
 
 /* force 'master' flags to be enabled for the appropriate methods, if we have enabled something using those methods */
 
+
+/* ----- giant block of options for RHD modules ------ */
+
 /* options for FIRE RT method */
+#if defined(RT_LEBRON)
+#define RT_USE_GRAVTREE // use gravity tree for flux propagation
+#define RADTRANSFER // for cross-compatibility reasons, if the FIRE version is not on, need RADTRANSFER flag also enabled
+#endif
 
+/* check whether we want to use the implicit solver [only usable for very special cases, not recommended] */
+#if defined(RT_DIFFUSION_IMPLICIT) && (defined(RT_OTVET) || defined(RT_FLUXLIMITEDDIFFUSION)) // only modules the implicit solver works with
+#define RT_DIFFUSION_CG // use our implicit solver [will crash with any other modules, hence checking this before the others below]
+#endif
 
-/* options for OTVET module */
+/* options for FLD or OTVET or M1 or Ray/Intensity modules */
+#if defined(RT_OTVET) || defined(RT_FLUXLIMITEDDIFFUSION) || defined(RT_M1) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#ifndef RADTRANSFER
+#define RADTRANSFER // RADTRANSFER is ON, obviously
+#endif
+#define RT_SOURCE_INJECTION // need source injection enabled to define emissivity
+#if !defined(RT_DIFFUSION_CG)
+#define RT_SOLVER_EXPLICIT // default to explicit solutions (much more accurate/flexible)
+#endif
+#endif /* end of options for our general RHD methods */
 
-/* options for M1 module */
+/* OTVET-specific options [uses the gravity tree to calculate the Eddington tensor] */
+#if defined(RT_OTVET)
+#define RT_USE_GRAVTREE // use gravity tree for Eddington tensor
+#ifndef RT_SEPARATELY_TRACK_LUMPOS
+#define RT_SEPARATELY_TRACK_LUMPOS // and be sure to track luminosity locations
+#endif
+#endif /* end of otvet-specific options */
 
+/* M1-specific options [make sure to add the flux moment */
+#if defined(RT_M1)
+#define RT_EVOLVE_FLUX // evolve flux moment [not just energy moment assumed by FLD/OTVET]
+#endif
 
 /* options for direct/exact Jiang et al. method for direct evolution on an intensity grid */
 
-
-
-/* decide which diffusion method to use (for any diffusion-based method) */
-#if defined(RT_DIFFUSION) && !defined(RT_DIFFUSION_EXPLICIT)
-#define RT_DIFFUSION_CG
+/* check if we are -explicitly- evolving the radiation energy density [0th moment], in which case we need to carry time-derivatives of the field */
+#if defined(RT_SOLVER_EXPLICIT) && !defined(RT_EVOLVE_INTENSITIES) // only needed if we are -not- evolving intensities and -are- solving explicitly
+#define RT_EVOLVE_ENERGY
+#if !defined(RT_EVOLVE_FLUX) && !defined(RT_DISABLE_FLUXLIMITER) // evolving energy explicitly but not flux, flux-limiting is not disabled
+#define RT_FLUXLIMITER // default to include flux-limiter under these conditions
 #endif
-/* check if flux-limiting is disabled: it should be on by default with diffusion-based methods */
-#if (defined(RT_DIFFUSION)) && !defined(FLAG_NOT_IN_PUBLIC_CODE)
-#define RT_FLUXLIMITER
-#endif
-/* check if we are -explicitly- evolving the radiation field, in which case we need to carry time-derivatives of the field */
-#if defined(RT_DIFFUSION_EXPLICIT)
-#define RT_EVOLVE_NGAMMA
 #endif
 
 /* enable radiation pressure forces unless they have been explicitly disabled */
+#if defined(RADTRANSFER) && !defined(RT_DISABLE_RAD_PRESSURE)
+#define RT_RAD_PRESSURE_FORCES
+#endif
 
-#if ((defined(RT_FLUXLIMITER) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(RT_DIFFUSION_EXPLICIT)) && !defined(FLAG_NOT_IN_PUBLIC_CODE)) && !defined(RT_EVOLVE_EDDINGTON_TENSOR)
-#define RT_EVOLVE_EDDINGTON_TENSOR
+/* check if we need to explicitly calculate gradients of the radiation pressure tensor for the diffusive step */
+#if ((defined(RT_FLUXLIMITER) || defined(RT_RAD_PRESSURE_FORCES) || defined(RT_SOLVER_EXPLICIT)) && !defined(RT_EVOLVE_FLUX) && !defined(RT_EVOLVE_INTENSITIES)) && !defined(RT_COMPGRAD_EDDINGTON_TENSOR)
+#define RT_COMPGRAD_EDDINGTON_TENSOR
 #endif
 
 /* enable appropriate chemistry flags if we are using the photoionization modules */
+#if defined(RT_CHEM_PHOTOION)
+#if (RT_CHEM_PHOTOION > 1)
+/* enables multi-frequency radiation transport for ionizing photons. Integration variable is the ionising intensity J_nu */
+#define RT_CHEM_PHOTOION_HE
+#define RT_PHOTOION_MULTIFREQUENCY // if using He-ionization, default to multi-frequency RT [otherwise doesn't make sense] //
+#endif
+#endif
 
-
-
+/* enable appropriate flags for X-ray sub-modules */
+#if defined(RT_XRAY)
+#if (RT_XRAY == 1)
+#define RT_SOFT_XRAY
+#endif
+#if (RT_XRAY == 2)
+#define RT_HARD_XRAY
+#endif
+#if (RT_XRAY == 3)
+#define RT_SOFT_XRAY
+#define RT_HARD_XRAY
+#endif
+#endif
 
 /* default to speed-of-light equal to actual speed-of-light, and stars as photo-ionizing sources */
+#ifndef RT_SPEEDOFLIGHT_REDUCTION
 #define RT_SPEEDOFLIGHT_REDUCTION 1.0
+#endif
+#ifndef RT_SOURCES
 #define RT_SOURCES 16
+#endif
 
 /* cooling must be enabled for RT cooling to function */
+#if defined(RT_COOLING_PHOTOHEATING_OLDFORMAT) && !defined(COOLING)
+#define COOLING
+#endif
+
+#if !defined(RT_USE_GRAVTREE) && defined(RT_SELFGRAVITY_OFF) && !defined(SELFGRAVITY_OFF)
+#define SELFGRAVITY_OFF // safely define SELFGRAVITY_OFF in this case, otherwise we act like there is gravity except in the final setting of accelerations
+#endif
+
+/* ----- end block of options for RHD modules ------ */
 
 
-
-
-#if defined(GALSF) || defined(BLACK_HOLES) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(GALSF) || defined(BLACK_HOLES) || defined(RADTRANSFER) 
 #define DO_DENSITY_AROUND_STAR_PARTICLES
 #if !defined(ALLOW_IMBALANCED_GASPARTICLELOAD)
 #define ALLOW_IMBALANCED_GASPARTICLELOAD
+#endif
+#endif
+#if defined(GALSF_SFR_VIRIAL_SF_CRITERION)
+#if (GALSF_SFR_VIRIAL_SF_CRITERION >= 5)
+#define GALSF_SFR_TIDAL_HILL_CRITERION
+#endif
+#endif
+
+
+#if defined(BH_SWALLOWGAS)
+#define BH_FOLLOW_ACCRETED_COM
+#define BH_FOLLOW_ACCRETED_MOMENTUM
+#if defined(SINGLE_STAR_SINK_DYNAMICS) || defined(BH_GRAVCAPTURE_GAS) || defined(BH_GRAVCAPTURE_NONGAS)
+#define BH_FOLLOW_ACCRETED_ANGMOM 0 // follow accreted AM just from explicit 'swallow' operations
+#else
+#define BH_FOLLOW_ACCRETED_ANGMOM 1 // follow accreted AM from 'swallowed' BH particles, and from continuous/smooth properties [mdot] of kernel gas near BH
 #endif
 #endif
 
@@ -361,6 +514,9 @@
 #if defined(BLACK_HOLES) && (defined(BH_REPOSITION_ON_POTMIN) || defined(BH_SEED_FROM_FOF))
 #ifndef EVALPOTENTIAL
 #define EVALPOTENTIAL
+#endif
+#if !defined(BH_DYNFRICTION) && (BH_REPOSITION_ON_POTMIN == 2)
+#define BH_DYNFRICTION 1 // use for local damping of anomalous velocities wrt background medium //
 #endif
 #endif
 
@@ -412,7 +568,7 @@
 
 
 #if defined(GRAVITY_ANALYTIC)
-#if !(EXPAND_PREPROCESSOR_(GRAVITY_ANALYTIC) == 1)
+#if CHECK_IF_PREPROCESSOR_HAS_NUMERICAL_VALUE_(GRAVITY_ANALYTIC)
 #if (GRAVITY_ANALYTIC > 0)
 #define GRAVITY_ANALYTIC_ANCHOR_TO_PARTICLE /* ok, analytic gravity is defined with a numerical value > 0, indicating we should use this flag */
 #ifndef BH_CALC_DISTANCES
@@ -422,6 +578,19 @@
 #endif
 #endif
 
+#if defined(EOS_SUBSTELLAR_ISM)
+#define EOS_GAMMA_VARIABLE
+#endif
+
+#if defined(EOS_GAMMA_VARIABLE)
+#define GAMMA(i) (gamma_eos(i)) /*! use an actual function! */
+#ifndef EOS_GENERAL
+#define EOS_GENERAL /*! needs to be on for this to work */
+#endif
+#else
+#define GAMMA(i) (EOS_GAMMA) /*! default to this being a universal constant */
+#endif
+#define GAMMA_DEFAULT (EOS_GAMMA)
 
 #if defined(CONDUCTION) || defined(EOS_GENERAL)
 #define DOGRAD_INTERNAL_ENERGY 1
@@ -431,11 +600,6 @@
 #define DOGRAD_SOUNDSPEED 1
 #endif
 
-#if defined(CONDUCTION) || defined(VISCOSITY) || defined(TURB_DIFFUSION) || defined(MHD_NON_IDEAL) || (defined(FLAG_NOT_IN_PUBLIC_CODE) && !defined(FLAG_NOT_IN_PUBLIC_CODE_DISABLE_DIFFUSION)) || (defined(RT_DIFFUSION_EXPLICIT) && !defined(FLAG_NOT_IN_PUBLIC_CODE))
-#ifndef DISABLE_SUPER_TIMESTEPPING
-//#define SUPER_TIMESTEP_DIFFUSION
-#endif
-#endif
 
 
 
@@ -464,6 +628,7 @@
 
 // compiler specific data alignment hints
 // XLC compiler
+/*
 #if defined(__xlC__)
 #define ALIGN(n) __attribute__((__aligned__(n)))
 // GNU compiler 
@@ -477,32 +642,120 @@
 #else
 #define ALIGN(n) 
 #endif
+ */
+#define ALIGN(n) // experimenting right now with removing this, as many compilers internal AVX optimizations appear to be doing marginally better, and can resolve crashes on some compilers
 
 
 #define ASSIGN_ADD(x,y,mode) (mode == 0 ? (x=y) : (x+=y))
 
 
 
-#define  GIZMO_VERSION   "2017"	/*!< code version string */
+#define  GIZMO_VERSION   "2019"	/*!< code version string */
 
 #ifndef  GALSF_GENERATIONS
 #define  GALSF_GENERATIONS     1	/*!< Number of star particles that may be created per gas particle */
 #endif
 
-
+#ifdef LONG_INTEGER_TIME
+typedef  long long integertime;
+static MPI_Datatype MPI_TYPE_TIME = MPI_LONG_LONG;
+#define  TIMEBINS        39
+#else
 typedef  int integertime;
+static MPI_Datatype MPI_TYPE_TIME = MPI_INT;
 #define  TIMEBINS        29
-#define  TIMEBASE        (1<<TIMEBINS)  /*!< The simulated timespan is mapped onto the integer interval [0,TIMESPAN],
+#endif
+
+#define  TIMEBASE        (((integertime) 1)<<TIMEBINS)  /*!< The simulated timespan is mapped onto the integer interval [0,TIMESPAN],
                                          *   where TIMESPAN needs to be a power of 2. Note that (1<<28) corresponds
                                          *   to 2^29
                                          */
 
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 #define AGS_OUTPUTGRAVSOFT 1  /*! output softening to snapshots */
 //#define AGS_OUTPUTZETA 1 /*! output correction zeta term to snapshots */
 #endif
 
 
+#if defined(RADTRANSFER) || defined(RT_USE_GRAVTREE)
+#define RT_BIN0 (-1)
+
+#ifndef RT_CHEM_PHOTOION
+#define RT_FREQ_BIN_H0 (RT_BIN0+0)
+#else
+#define RT_FREQ_BIN_H0 (RT_BIN0+1)
+#endif
+
+#ifndef RT_PHOTOION_MULTIFREQUENCY
+#define RT_FREQ_BIN_He0 (RT_FREQ_BIN_H0+0)
+#define RT_FREQ_BIN_He1 (RT_FREQ_BIN_He0+0)
+#define RT_FREQ_BIN_He2 (RT_FREQ_BIN_He1+0)
+#else
+#define RT_FREQ_BIN_He0 (RT_FREQ_BIN_H0+1)
+#define RT_FREQ_BIN_He1 (RT_FREQ_BIN_He0+1)
+#define RT_FREQ_BIN_He2 (RT_FREQ_BIN_He1+1)
+#endif
+
+#define RT_FREQ_BIN_FIRE_UV (RT_FREQ_BIN_He2+0)
+#define RT_FREQ_BIN_FIRE_OPT (RT_FREQ_BIN_FIRE_UV+0)
+#define RT_FREQ_BIN_FIRE_IR (RT_FREQ_BIN_FIRE_OPT+0)
+
+#ifndef RT_SOFT_XRAY
+#define RT_FREQ_BIN_SOFT_XRAY (RT_FREQ_BIN_FIRE_IR+0)
+#else
+#define RT_FREQ_BIN_SOFT_XRAY (RT_FREQ_BIN_FIRE_IR+1)
+#endif
+
+#ifndef RT_HARD_XRAY
+#define RT_FREQ_BIN_HARD_XRAY (RT_FREQ_BIN_SOFT_XRAY+0)
+#else
+#define RT_FREQ_BIN_HARD_XRAY (RT_FREQ_BIN_SOFT_XRAY+1)
+#endif
+
+#ifndef RT_PHOTOELECTRIC
+#define RT_FREQ_BIN_PHOTOELECTRIC (RT_FREQ_BIN_HARD_XRAY+0)
+#else
+#define RT_FREQ_BIN_PHOTOELECTRIC (RT_FREQ_BIN_HARD_XRAY+1)
+#endif
+
+#ifndef RT_LYMAN_WERNER
+#define RT_FREQ_BIN_LYMAN_WERNER (RT_FREQ_BIN_PHOTOELECTRIC+0)
+#else
+#define RT_FREQ_BIN_LYMAN_WERNER (RT_FREQ_BIN_PHOTOELECTRIC+1)
+#endif
+
+#ifndef RT_NUV
+#define RT_FREQ_BIN_NUV (RT_FREQ_BIN_LYMAN_WERNER+0)
+#else
+#define RT_FREQ_BIN_NUV (RT_FREQ_BIN_LYMAN_WERNER+1)
+#endif
+
+#ifndef RT_OPTICAL_NIR
+#define RT_FREQ_BIN_OPTICAL_NIR (RT_FREQ_BIN_NUV+0)
+#else
+#define RT_FREQ_BIN_OPTICAL_NIR (RT_FREQ_BIN_NUV+1)
+#endif
+
+#ifndef RT_FREEFREE
+#define RT_FREQ_BIN_FREEFREE (RT_FREQ_BIN_OPTICAL_NIR+0)
+#else
+#define RT_FREQ_BIN_FREEFREE (RT_FREQ_BIN_OPTICAL_NIR+1)
+#endif
+
+
+
+
+/* be sure to add all new wavebands to these lists, or else we will run into problems */
+/* ALSO, the IR bin here should be the last bin: add additional bins ABOVE this line */
+#ifndef RT_INFRARED
+#define RT_FREQ_BIN_INFRARED (RT_FREQ_BIN_FREEFREE+0)
+#else
+#define RT_FREQ_BIN_INFRARED (RT_FREQ_BIN_FREEFREE+1)
+#endif
+
+#define N_RT_FREQ_BINS (RT_FREQ_BIN_INFRARED+1)
+
+#endif // #if defined(RADTRANSFER) || defined(RT_USE_GRAVTREE)
 
 
 #ifndef  MULTIPLEDOMAINS
@@ -522,7 +775,7 @@ typedef  int integertime;
 #define  NODELISTLENGTH      8
 
 
-#define EPSILON_FOR_TREERND_SUBNODE_SPLITTING (1.0e-3) /* define some number << 1; particles with less than this separation will trigger randomized sub-node splitting in the tree.
+#define EPSILON_FOR_TREERND_SUBNODE_SPLITTING (1.0e-4) /* define some number << 1; particles with less than this separation will trigger randomized sub-node splitting in the tree.
                                                             we set it to a global value here so that other sub-routines will know not to force particle separations below this */
 
 #ifdef GALSF_SFR_IMF_VARIATION
@@ -541,7 +794,6 @@ typedef unsigned long long peanokey;
 
 
 
-#define  terminate(x) {char termbuf[2000]; sprintf(termbuf, "code termination on task=%d, function '%s()', file '%s', line %d: '%s'\n", ThisTask, __FUNCTION__, __FILE__, __LINE__, x); printf("%s", termbuf); fflush(stdout); MPI_Abort(MPI_COMM_WORLD, 1); exit(0);}
 
 #ifndef DISABLE_MEMORY_MANAGER
 #define  mymalloc(x, y)            mymalloc_fullinfo(x, y, __FUNCTION__, __FILE__, __LINE__)
@@ -568,22 +820,20 @@ typedef unsigned long long peanokey;
 #endif
 
 
+#if !defined(EOS_GAMMA)
+#define EOS_GAMMA (5.0/3.0) /*!< adiabatic index of simulated gas */
+#endif
+
 #ifdef GAMMA_ENFORCE_ADIABAT
 #define EOS_ENFORCE_ADIABAT (GAMMA_ENFORCE_ADIABAT) /* this allows for either term to be defined, for backwards-compatibility */
 #endif
 
-#if !defined(GAMMA) /* this allows for either term to be defined, for backwards-compatibility */
-#ifndef EOS_GAMMA
-#define  GAMMA         (5.0/3.0)	/*!< adiabatic index of simulated gas */
-#else
-#define  GAMMA         (EOS_GAMMA)
-#endif
-#endif
 
-#define  GAMMA_MINUS1  (GAMMA-1)
-#define  GAMMA_MINUS1_INV  (1./(GAMMA-1))
-
+#if !defined(RT_HYDROGEN_GAS_ONLY) || defined(RT_CHEM_PHOTOION_HE)
 #define  HYDROGEN_MASSFRAC 0.76 /*!< mass fraction of hydrogen, relevant only for radiative cooling */
+#else
+#define  HYDROGEN_MASSFRAC 1.0  /*!< mass fraction of hydrogen, relevant only for radiative cooling */
+#endif
 
 #define  MAX_REAL_NUMBER  1e37
 #define  MIN_REAL_NUMBER  1e-37
@@ -599,50 +849,37 @@ typedef unsigned long long peanokey;
 #endif
 
 /* ... often used physical constants (cgs units) */
+#define  GRAVITY_G      (6.672e-8)
+#define  SOLAR_MASS     (1.989e33)
+#define  SOLAR_LUM      (3.826e33)
+#define  BOLTZMANN      (1.38066e-16)
+#define  C_LIGHT        (2.9979e10)
+#define  PROTONMASS     (1.6726e-24)
+#define  ELECTRONMASS   (9.10953e-28)
+#define  THOMPSON       (6.65245e-25)
+#define  ELECTRONCHARGE (4.8032e-10)
+#define  SEC_PER_YEAR   (3.155e7)
+#define  HUBBLE_CGS     (3.2407789e-18)	/* in h/sec */
+#define  ELECTRONVOLT_IN_ERGS (1.60217733e-12)
 
-#define  GRAVITY     6.672e-8
-#define  SOLAR_MASS  1.989e33
-#define  SOLAR_LUM   3.826e33
-#define  RAD_CONST   7.565e-15
-#define  AVOGADRO    6.0222e23
-#define  BOLTZMANN   1.38066e-16
-#define  GAS_CONST   8.31425e7
-#define  C           2.9979e10
-#define  PLANCK      6.6262e-27
-#define  CM_PER_MPC  3.085678e24
-#define  PROTONMASS  1.6726e-24
-#define  ELECTRONMASS 9.10953e-28
-#define  THOMPSON     6.65245e-25
-#define  ELECTRONCHARGE  4.8032e-10
-#define  HUBBLE          3.2407789e-18	/* in h/sec */
-#define  LYMAN_ALPHA      1215.6e-8	/* 1215.6 Angstroem */
-#define  LYMAN_ALPHA_HeII  303.8e-8	/* 303.8 Angstroem */
-#define  OSCILLATOR_STRENGTH       0.41615
-#define  OSCILLATOR_STRENGTH_HeII  0.41615
-#define  ELECTRONVOLT_IN_ERGS      1.60217733e-12
+#define KAPPA_IR    (10.0)   /* in cm^2/g for solar abundances */
+#define KAPPA_OP    (180.0)
+#define KAPPA_UV    (1800.0)
 
-#define KAPPA_IR 10.0   /* in cm^2/g for solar abundances */
-#define KAPPA_OP 180.0
-#define KAPPA_UV 1800.0
-
+#define C_LIGHT_CODE ((C_LIGHT/All.UnitVelocity_in_cm_per_s)) /* pure convenience function, speed-of-light in code units */
+#define C_LIGHT_CODE_REDUCED ((RT_SPEEDOFLIGHT_REDUCTION*(C_LIGHT/All.UnitVelocity_in_cm_per_s))) /* reduced speed-of-light in code units, again here as a convenience function */
+#define U_TO_TEMP_UNITS ((PROTONMASS / BOLTZMANN) * (All.UnitEnergy_in_cgs / All.UnitMass_in_g)) /* units to convert specific internal energy to temperature. needs to be multiplied by dimensionless factor=mean_molec_weight_in_amu*(gamma_eos-1) */
 
 
 #ifdef METALS
-
 #define NUM_RPROCESS_SPECIES 0
-
 #ifdef COOL_METAL_LINES_BY_SPECIES
 #define NUM_METAL_SPECIES (11+NUM_RPROCESS_SPECIES)
 #else
 #define NUM_METAL_SPECIES (1+NUM_RPROCESS_SPECIES)
 #endif
-
 #endif // METALS //
 
-
-
-#define  SEC_PER_MEGAYEAR   3.155e13
-#define  SEC_PER_YEAR       3.155e7
 
 
 #ifndef FOF_PRIMARY_LINK_TYPES
@@ -687,16 +924,24 @@ typedef unsigned long long peanokey;
 #define LINKLENGTH 0.2
 #endif
 
-#ifndef FOF_GROUP_MIN_LEN
-#define FOF_GROUP_MIN_LEN 32
+#ifndef FOF_GROUP_MIN_SIZE
+#ifdef FOF_GROUP_MIN_LEN
+#define FOF_GROUP_MIN_SIZE FOF_GROUP_MIN_LEN
+#else
+#define FOF_GROUP_MIN_SIZE 32
 #endif
+#endif
+#ifndef SUBFIND_ADDIO_NUMOVERDEN
+#define SUBFIND_ADDIO_NUMOVERDEN 1
+#endif
+
 
 #define MINRESTFAC 0.05
 
 
-
-
+#ifndef GDE_TYPES 
 #define GDE_TYPES 2
+#endif
 
 #ifndef LONGIDS
 typedef unsigned int MyIDType;
@@ -798,7 +1043,16 @@ typedef MyDouble MyBigFloat;
 #define CPU_AGSDENSCOMM    37
 #define CPU_AGSDENSMISC    38
 #define CPU_SIDMSCATTER    39
-#define CPU_PARTS          40  /* this gives the number of parts above (must be last) */
+#define CPU_DYNDIFFMISC       40
+#define CPU_DYNDIFFCOMPUTE    41
+#define CPU_DYNDIFFWAIT       42
+#define CPU_DYNDIFFCOMM       43
+#define CPU_IMPROVDIFFMISC    44
+#define CPU_IMPROVDIFFCOMPUTE 45
+#define CPU_IMPROVDIFFWAIT    46
+#define CPU_IMPROVDIFFCOMM    47
+
+#define CPU_PARTS          48  /* this gives the number of parts above (must be last) */
 
 #define CPU_STRING_LEN 120
 
@@ -815,7 +1069,7 @@ typedef MyDouble MyBigFloat;
 
 
 #define PPP P
-#if defined(ADAPTIVE_GRAVSOFT_FORALL)
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 #define PPPZ P
 #else
 #define PPPZ SphP
@@ -917,6 +1171,23 @@ z=((z)>boxHalf_Z)?((z)-boxSize_Z):(((z)<-boxHalf_Z)?((z)+boxSize_Z):(z)))
 
 
 
+/*****************************************************************/
+/*  Utility functions used for printing status, warning, endruns */
+/*****************************************************************/
+
+#define terminate(x) {char termbuf[2000]; sprintf(termbuf, "TERMINATE issued on task=%d, function '%s()', file '%s', line %d: '%s'\n", ThisTask, __FUNCTION__, __FILE__, __LINE__, x); fflush(stdout); printf("%s", termbuf); fflush(stdout); MPI_Abort(MPI_COMM_WORLD, 1); exit(0);}
+#define endrun(x) {if(x==0) {MPI_Finalize(); exit(0);} else {char termbuf[2000]; sprintf(termbuf, "ENDRUN issued on task=%d, function '%s()', file '%s', line %d: error level %d\n", ThisTask, __FUNCTION__, __FILE__, __LINE__, x); fflush(stdout); printf("%s", termbuf); fflush(stdout); MPI_Abort(MPI_COMM_WORLD, x); exit(0);}}
+#define PRINT_WARNING(...) {char termbuf1[1000], termbuf2[1000]; sprintf(termbuf1, "WARNING issued on task=%d, function %s(), file %s, line %d", ThisTask, __FUNCTION__, __FILE__, __LINE__); sprintf(termbuf2, __VA_ARGS__); fflush(stdout); printf("%s: %s\n", termbuf1, termbuf2); fflush(stdout);}
+#ifdef IO_REDUCED_MODE
+#define PRINT_STATUS(...) {if(All.HighestActiveTimeBin == All.HighestOccupiedTimeBin) {if(ThisTask==0) {fflush(stdout); printf( __VA_ARGS__ ); printf("\n"); fflush(stdout);}}}
+#else
+#define PRINT_STATUS(...) {if(ThisTask==0) {fflush(stdout); printf( __VA_ARGS__ ); printf("\n"); fflush(stdout);}}
+#endif
+
+#define MACRO_NAME_CONCATENATE(A, B) MACRO_NAME_CONCATENATE_(A, B)
+#define MACRO_NAME_CONCATENATE_(A, B) A##B
+
+
 /*********************************************************/
 /*  Global variables                                     */
 /*********************************************************/
@@ -948,12 +1219,13 @@ extern double TimeBin_BH_mass[TIMEBINS];
 extern double TimeBin_BH_dynamicalmass[TIMEBINS];
 extern double TimeBin_BH_Mdot[TIMEBINS];
 extern double TimeBin_BH_Medd[TIMEBINS];
-#if defined(BH_GRAVCAPTURE_GAS) || defined(BH_GRAVACCRETION) || defined(BH_GRAVCAPTURE_NONGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(BH_DYNFRICTION)
+#if defined(BH_GRAVCAPTURE_GAS) || defined(BH_GRAVACCRETION) || defined(BH_GRAVCAPTURE_NONGAS) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(BH_WIND_CONTINUOUS) || defined(BH_DYNFRICTION)
 #define BH_NEIGHBOR_BITFLAG 63 /* allow all particle types in the BH search: 63=2^0+2^1+2^2+2^3+2^4+2^5 */
 #else
 #define BH_NEIGHBOR_BITFLAG 33 /* only search for particles of types 0 and 5 (gas and black holes) around a primary BH particle */
 #endif
 #endif
+
 
 extern int ThisTask;		/*!< the number of the local processor  */
 extern int NTask;		/*!< number of processors */
@@ -1007,11 +1279,20 @@ extern int GlobFlag;
 
 extern char DumpFlag;
 
+#ifdef WAKEUP
+extern int NeedToWakeupParticles;
+extern int NeedToWakeupParticles_local;
+#endif
+
 extern int NumPart;		/*!< number of particles on the LOCAL processor */
 extern int N_gas;		/*!< number of gas particles on the LOCAL processor  */
 #ifdef SEPARATE_STELLARDOMAINDECOMP
 extern int N_stars;
 #endif
+#ifdef BH_WIND_SPAWN
+extern double MaxUnSpanMassBH;
+#endif
+
 
 extern long long Ntype[6];	/*!< total number of particles of each type */
 extern int NtypeLocal[6];	/*!< local number of particles of each type */
@@ -1044,6 +1325,17 @@ extern int *DomainList, DomainNumChanged;
 extern peanokey *Key, *KeySorted;
 
 
+#ifdef RT_CHEM_PHOTOION
+double rt_nu_eff_eV[N_RT_FREQ_BINS];
+double precalc_stellar_luminosity_fraction[N_RT_FREQ_BINS];
+double nu[N_RT_FREQ_BINS];
+double rt_sigma_HI[N_RT_FREQ_BINS];
+double rt_sigma_HeI[N_RT_FREQ_BINS];
+double rt_sigma_HeII[N_RT_FREQ_BINS];
+double G_HI[N_RT_FREQ_BINS];
+double G_HeI[N_RT_FREQ_BINS];
+double G_HeII[N_RT_FREQ_BINS];
+#endif
 
 extern struct topnode_data
 {
@@ -1064,6 +1356,21 @@ extern double RndTable[RNDTABLE];
 #endif
 
 
+#ifdef SUBFIND
+extern int GrNr;
+extern int NumPartGroup;
+extern struct Subfind_DensityOtherPropsEval_data_out
+{
+    MyOutputFloat M200, R200;
+#ifdef SUBFIND_ADDIO_VELDISP
+    MyOutputFloat V200[3], Disp200;
+#endif
+#ifdef SUBFIND_ADDIO_BARYONS
+    MyOutputFloat gas_mass, star_mass, temp, xlum;
+#endif
+}
+*Subfind_DensityOtherPropsEval_DataResult, *Subfind_DensityOtherPropsEval_DataOut, *Subfind_DensityOtherPropsEval_GlobalPasser;
+#endif
 
 
 
@@ -1079,6 +1386,9 @@ extern FILE
  *FdEnergy,     /*!< file handle for energy.txt log-file. */
  *FdTimings,    /*!< file handle for timings.txt log-file. */
  *FdBalance,    /*!< file handle for balance.txt log-file. */
+#ifdef RT_CHEM_PHOTOION
+ *FdRad,		/*!< file handle for radtransfer.txt log-file. */
+#endif
 #ifdef TURB_DRIVING
  *FdTurb,       /*!< file handle for turb.txt log-file */
 #endif
@@ -1088,7 +1398,6 @@ extern FILE
 #endif
  *FdCPU;        /*!< file handle for cpu.txt log-file. */
 
-
 #ifdef GALSF
 extern FILE *FdSfr;		/*!< file handle for sfr.txt log-file. */
 #endif
@@ -1096,14 +1405,18 @@ extern FILE *FdSfr;		/*!< file handle for sfr.txt log-file. */
 extern FILE *FdSneIIHeating;	/*!< file handle for SNIIheating.txt log-file */
 #endif
 
-
 #ifdef BLACK_HOLES
 extern FILE *FdBlackHoles;	/*!< file handle for blackholes.txt log-file. */
-//#ifndef IO_REDUCED_MODE   DAA-IO: BH_OUTPUT_MOREINFO overrides IO_REDUCED_MODE
+#ifdef BH_OUTPUT_GASSWALLOW
+extern FILE *FdBhSwallowDetails;
+#endif
 #if !defined(IO_REDUCED_MODE) || defined(BH_OUTPUT_MOREINFO)
 extern FILE *FdBlackHolesDetails;
 #ifdef BH_OUTPUT_MOREINFO
 extern FILE *FdBhMergerDetails;
+#ifdef BH_WIND_KICK
+extern FILE *FdBhWindDetails;
+#endif
 #endif
 #endif
 #endif
@@ -1143,6 +1456,12 @@ extern struct global_data_all_processes
 #endif
 
     
+#if defined(DM_SIDM)
+    MyDouble DM_InteractionCrossSection;  /*!< self-interaction cross-section in [cm^2/g]*/
+    MyDouble DM_DissipationFactor;  /*!< dimensionless parameter governing efficiency of dissipation (1=dissipative, 0=elastic) */
+    MyDouble DM_KickPerCollision;  /*!< for exo-thermic DM reactions, this determines the energy gain 'per event': kick in code units (equivalent to specific energy) associated 'per event' */
+    MyDouble DM_InteractionVelocityScale; /*!< scale above which the scattering becomes velocity-dependent */
+#endif
     
   int MaxPart;			/*!< This gives the maxmimum number of particles that can be stored on one processor. */
   int MaxPartSph;		/*!< This gives the maxmimum number of SPH particles that can be stored on one processor. */
@@ -1175,6 +1494,9 @@ extern struct global_data_all_processes
   /* some SPH parameters */
 
   double DesNumNgb;		/*!< Desired number of SPH neighbours */
+#ifdef SUBFIND
+  int DesLinkNgb;       /*! < Number of neighbors used for linking and density estimation in SUBFIND */
+#endif
 
   double MaxNumNgbDeviation;	/*!< Maximum allowed deviation neighbour number */
 
@@ -1182,6 +1504,7 @@ extern struct global_data_all_processes
   double InitGasTemp;		/*!< may be used to set the temperature in the IC's */
   double InitGasU;		/*!< the same, but converted to thermal energy per unit mass */
   double MinGasTemp;		/*!< may be used to set a floor for the gas temperature */
+
   double MinEgySpec;		/*!< the minimum allowed temperature expressed as energy per unit mass */
 #ifdef SPHAV_ARTIFICIAL_CONDUCTIVITY
   double ArtCondConstant;
@@ -1219,6 +1542,9 @@ extern struct global_data_all_processes
 				   units specified. Otherwise the value provided is taken as internal gravity
 				   constant G. */
     G;				/*!< Gravity-constant in internal units */
+#ifdef GDE_DISTORTIONTENSOR
+  double UnitDensity_in_Gev_per_cm3; /*!< factor to convert internal density unit to GeV/c^2 / cm^3 */
+#endif
     /* Cosmology */
 
 #ifdef MAGNETIC
@@ -1255,7 +1581,7 @@ extern struct global_data_all_processes
     TimeLastRestartFile,	/*!< cpu-time when last restart-file was written */
     TimeBetStatistics,		/*!< simulation time interval between computations of energy statistics */
     TimeLastStatistics;		/*!< simulation time when the energy statistics was computed the last time */
-  int NumCurrentTiStep;		/*!< counts the number of system steps taken up to this point */
+  integertime NumCurrentTiStep;		/*!< counts the number of system steps taken up to this point */
 
   /* Current time of the simulation, global step, and end of simulation */
 
@@ -1337,9 +1663,6 @@ extern struct global_data_all_processes
     double MaxHsml;           /*!< minimum allowed gas kernel length */
     
 #ifdef TURB_DRIVING
-  double RefDensity;
-  double RefInternalEnergy;
-  double IsoSoundSpeed;
   double TurbInjectedEnergy;
   double TurbDissipatedEnergy;
   double TimeBetTurbSpectrum;
@@ -1390,14 +1713,34 @@ extern struct global_data_all_processes
 
 
 
+#ifdef RADTRANSFER
+  integertime Radiation_Ti_begstep;
+  integertime Radiation_Ti_endstep;
+#endif
     
+#ifdef RT_EVOLVE_INTENSITIES
+    double RT_Intensity_Direction[N_RT_INTENSITY_BINS][3];
+#endif
 
+#if defined(RT_CHEM_PHOTOION) && !(defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF))
+    double IonizingLuminosityPerSolarMass_cgs;
+    double star_Teff;
+#endif
     
     
+#ifdef RT_LEBRON
+    double PhotonMomentum_Coupled_Fraction;
+#endif
     
 
 #ifdef GRAIN_FLUID
+#define GRAIN_PTYPES 8 /* default to allowed particle type for grains == 3, only, but can make this a more extended list as desired */
 #ifdef GRAIN_RDI_TESTPROBLEM
+#if(NUMDIMS==3)
+#define GRAV_DIRECTION_RDI 2
+#else
+#define GRAV_DIRECTION_RDI 1
+#endif
     double Grain_Charge_Parameter;
     double Dust_to_Gas_Mass_Ratio;
     double Vertical_Gravity_Strength;
@@ -1409,10 +1752,21 @@ extern struct global_data_all_processes
     double Grain_Size_Max;
     double Grain_Size_Spectrum_Powerlaw;
 #endif
+#ifdef PIC_MHD
+    double PIC_Charge_to_Mass_Ratio;
+#endif
     
     
 
     
+#ifdef GDE_DISTORTIONTENSOR
+  /* present day velocity dispersion of DM particle in cm/s (e.g. Neutralino = 0.03 cm/s) */
+  double DM_velocity_dispersion;
+  double TidalCorrection;
+#ifdef GDE_LEAN
+  double GDEInitStreamDensity;
+#endif
+#endif
 
 #ifdef GALSF		/* star formation and feedback sector */
   double CritOverDensity;
@@ -1456,11 +1810,14 @@ extern struct global_data_all_processes
   double InitStellarAgeinGyr;
 #endif
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_X) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK) || defined(BH_WIND_SPAWN)
     double BAL_f_accretion;
     double BAL_v_outflow;
 #endif
     
+#if defined(BH_COSMIC_RAYS)
+    double BH_CosmicRay_Injection_Efficiency;
+#endif
     
 #ifdef METALS
     double SolarAbundances[NUM_METAL_SPECIES];
@@ -1491,8 +1848,15 @@ extern struct global_data_all_processes
   double ViscosityAMin;
   double ViscosityAMax;
 #endif
+    
 #ifdef TURB_DIFFUSION
   double TurbDiffusion_Coefficient;
+#ifdef TURB_DIFF_DYNAMIC
+  double TurbDynamicDiffFac;
+  int TurbDynamicDiffIterations;
+  double TurbDynamicDiffSmoothing;
+  double TurbDynamicDiffMax;
+#endif
 #endif
   
 #if defined(CONDUCTION)
@@ -1533,10 +1897,20 @@ extern struct global_data_all_processes
   double BlackHoleAccretionFactor;	/*!< Fraction of BH bondi accretion rate */
   double BlackHoleFeedbackFactor;	/*!< Fraction of the black luminosity feed into thermal feedback */
   double SeedBlackHoleMass;         /*!< Seed black hole mass */
+#if defined(BH_SEED_FROM_FOF) || defined(BH_SEED_FROM_LOCALGAS)
   double SeedBlackHoleMassSigma;    /*!< Standard deviation of init black hole masses */
   double SeedBlackHoleMinRedshift;  /*!< Minimum redshift where BH seeds are allowed */
+#ifdef BH_SEED_FROM_LOCALGAS
+  double SeedBlackHolePerUnitMass;  /*!< Defines probability per unit mass of seed BH forming */
+#endif
+#endif
 #ifdef BH_ALPHADISK_ACCRETION
   double SeedAlphaDiskMass;         /*!< Seed alpha disk mass */
+#endif
+#ifdef BH_WIND_SPAWN
+  double BAL_wind_particle_mass;        /*!< target mass for feedback particles to be spawned */
+  double BAL_internal_temperature;
+  MyIDType AGNWindID;
 #endif
 #ifdef BH_SEED_FROM_FOF
   double MinFoFMassForNewSeed;      /*!< Halo mass required before new seed is put in */
@@ -1545,26 +1919,26 @@ extern struct global_data_all_processes
   double BlackHoleMaxAccretionRadius;
   double BlackHoleEddingtonFactor;	/*!< Factor above Eddington */
   double BlackHoleRadiativeEfficiency;  /**< Radiative efficiency determined by the spin value, default value is 0.1 */
-#ifdef MODIFIEDBONDI
-  double BlackHoleRefDensity;
-  double BlackHoleRefSoundspeed;
-#endif
 #endif
 
 #if defined(EOS_TILLOTSON) || defined(EOS_ELASTIC)
   double Tillotson_EOS_params[7][12]; /*! < holds parameters for Tillotson EOS for solids */
 #endif
 
+
 #ifdef EOS_TABULATED
     char EosTable[100];
 #endif
 
 
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
   double AGS_DesNumNgb;
   double AGS_MaxNumNgbDeviation;
 #endif
     
+#ifdef DM_FUZZY
+  double ScalarField_hbar_over_mass;
+#endif
 
 #ifdef TURB_DRIVING
   double StDecay;
@@ -1578,7 +1952,7 @@ extern struct global_data_all_processes
   int StSpectForm;
   int StSeed;
 #endif
-
+    
 #if defined(COOLING) && defined(COOL_GRACKLE)
     code_units GrackleUnits;
 #endif
@@ -1619,7 +1993,48 @@ extern ALIGN(32) struct particle_data
     MyFloat PM_Potential;
 #endif
 #endif
-    
+#if defined(GALSF_SFR_TIDAL_HILL_CRITERION) || defined(TIDAL_TIMESTEP_CRITERION) || defined(GDE_DISTORTIONTENSOR) || defined(COMPUTE_JERK_IN_GRAVTREE) || defined(OUTPUT_TIDAL_TENSOR)
+#define COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+    double tidal_tensorps[3][3];                        /*!< tidal tensor (=second derivatives of grav. potential) */
+#ifdef PMGRID
+    double tidal_tensorpsPM[3][3];                /*!< for TreePM simulations, long range tidal field */
+#endif
+#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+    double GravJerk[3];
+#endif    
+#ifdef GDE_DISTORTIONTENSOR
+    MyBigFloat distortion_tensorps[6][6];               /*!< phase space distortion tensor */
+    MyBigFloat last_determinant;                        /*!< last real space distortion tensor determinant */
+    MyBigFloat stream_density;                          /*!< physical stream density that is going to be integrated */
+    float caustic_counter;                              /*!< caustic counter */
+#ifndef GDE_LEAN
+    MyBigFloat annihilation;                            /*!< integrated annihilation rate */
+    MyBigFloat analytic_annihilation;                   /*!< analytically integrated annihilation rate */
+    MyBigFloat rho_normed_cutoff_current;               /*!< current and last normed_cutoff density in rho_max/rho_init * sqrt(sigma) */
+    MyBigFloat rho_normed_cutoff_last;
+    MyBigFloat s_1_current, s_2_current, s_3_current;   /*! < current and last stretching factor */
+    MyBigFloat s_1_last, s_2_last, s_3_last;
+    MyBigFloat second_deriv_current;                    /*! < current and last second derivative */
+    MyBigFloat second_deriv_last;
+    double V_matrix[3][3];                              /*!< initial orientation of CDM sheet the particle is embedded in */
+    float init_density;                                 /*!< initial stream density */
+    float analytic_caustics;                            /*!< number of caustics that were integrated analytically */
+    float a0;
+#endif
+#ifdef OUTPUT_GDE_LASTCAUSTIC
+    MyFloat lc_Time;                                  /*!< time of caustic passage */
+    MyFloat lc_Pos[3];                                /*!< position of caustic */
+    MyFloat lc_Vel[3];                                /*!< particle velocity when passing through caustic */
+    MyFloat lc_rho_normed_cutoff;                     /*!< normed_cutoff density at caustic */
+    MyFloat lc_Dir_x[3];                              /*!< principal axis frame of smear out */
+    MyFloat lc_Dir_y[3];
+    MyFloat lc_Dir_z[3];
+    MyFloat lc_smear_x;                               /*!< smear out length */
+    MyFloat lc_smear_y;
+    MyFloat lc_smear_z;
+#endif
+#endif // GDE_DISTORTIONTENSOR //
     
     
 #ifdef GALSF
@@ -1643,6 +2058,10 @@ extern ALIGN(32) struct particle_data
     MyFloat DensAroundStar;         /*!< gas density in the neighborhood of the collisionless particle (evaluated from neighbors) */
     MyFloat GradRho[3];             /*!< gas density gradient evaluated simply from the neighboring particles, for collisionless centers */
 #endif
+#ifdef RT_USE_TREECOL_FOR_NH
+    MyFloat ColumnDensityBins[RT_USE_TREECOL_FOR_NH];     /*!< angular bins for column density */
+    MyFloat SigmaEff;              /*!< effective column density -log(avg(exp(-sigma))) averaged over column density bins from the gravity tree (does not include the self-contribution) */
+#endif         
 #if defined(RT_SOURCE_INJECTION)
     MyFloat KernelSum_Around_RT_Source; /*!< kernel summation around sources for radiation injection (save so can be different from 'density') */
 #endif
@@ -1660,23 +2079,55 @@ extern ALIGN(32) struct particle_data
     MyFloat Gas_Density;
     MyFloat Gas_InternalEnergy;
     MyFloat Gas_Velocity[3];
-#ifdef GRAIN_LORENTZFORCE
+#if defined(GRAIN_BACKREACTION)
+    MyFloat Grain_DeltaMomentum[3];
+#endif
+#if defined(GRAIN_LORENTZFORCE)
     MyFloat Gas_B[3];
 #endif
 #endif
-    
+#if defined(PIC_MHD)
+    short int Grain_SubType;
+#endif
+
 #if defined(BLACK_HOLES)
     MyIDType SwallowID;
     int IndexMapToTempStruc;   /*!< allows for mapping to BlackholeTempInfo struc */
+#ifdef BH_WIND_SPAWN
+    MyFloat unspawned_wind_mass;    /*!< tabulates the wind mass which has not yet been spawned */
+#endif
 #ifdef BH_COUNTPROGS
     int BH_CountProgs;
 #endif
     MyFloat BH_Mass;
+#if defined(BH_GRAVCAPTURE_FIXEDSINKRADIUS)
+    MyFloat SinkRadius;
+#endif
+#ifdef SINGLE_STAR_SINK_DYNAMICS  
+    MyFloat SwallowTime; /* freefall time of a particle onto a sink particle  */
+    int BH_Ngb_Flag; /* Whether or not the gas live's in a sink's hydro stencil */
+#endif 
 #ifdef BH_ALPHADISK_ACCRETION
     MyFloat BH_Mass_AlphaDisk;
 #endif
+#ifdef BH_WAKEUP_GAS /* force all gas within the interaction radius of a sink to timestep at the same rate */
+    int LowestBHTimeBin;
+#endif
+#ifdef BH_FOLLOW_ACCRETED_ANGMOM
+    MyFloat BH_Specific_AngMom[3];
+#endif
+#ifdef JET_DIRECTION_FROM_KERNEL_AND_SINK
+    MyFloat Mgas_in_Kernel;
+    MyFloat Jgas_in_Kernel[3];
+#endif
     MyFloat BH_Mdot;
     int BH_TimeBinGasNeighbor;
+#if defined(BH_ACCRETE_NEARESTFIRST) || defined(SINGLE_STAR_TIMESTEPPING)
+    MyFloat BH_dr_to_NearestGasNeighbor;
+#endif
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(BH_WIND_CONTINUOUS)
+    MyFloat BH_disk_hr;
+#endif
 #ifdef BH_REPOSITION_ON_POTMIN
     MyFloat BH_MinPotPos[3];
     MyFloat BH_MinPot;
@@ -1686,19 +2137,64 @@ extern ALIGN(32) struct particle_data
 #ifdef BH_CALC_DISTANCES
     MyFloat min_dist_to_bh;
     MyFloat min_xyz_to_bh[3];
+#if defined(SINGLE_STAR_FIND_BINARIES) || defined(SINGLE_STAR_TIMESTEPPING)
+    MyDouble min_bh_t_orbital; //orbital time for binary
+    MyDouble comp_dx[3]; //position offset of binary companion - this will be evolved in the Kepler solution while we use the Pos attribute to track the binary COM
+    MyDouble comp_dv[3]; //velocity offset of binary companion - this will be evolved in the Kepler solution while we use the Vel attribute to track the binary COM velocity
+    MyDouble comp_Mass; //mass of binary companion
+    int is_in_a_binary; // flag whether star is in a binary or not
 #endif
-    
-    
+#ifdef SINGLE_STAR_TIMESTEPPING
+    MyFloat min_bh_freefall_time;
+    MyFloat min_bh_periastron;
+    MyFloat min_bh_approach_time;
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    int SuperTimestepFlag; // >=2 if allowed to super-timestep (increases with each drift/kick), 1 if a candidate for super-timestepping, 0 otherwise
+    MyDouble COM_dt_tidal; //timescale from tidal tensor evaluated at the center of mass without contribution from the companion
+    MyDouble COM_GravAccel[3]; //gravitational acceleration evaluated at the center of mass without contribution from the companion
+#endif
+#endif  
+#endif
 
+    
+#if defined(DM_SIDM)
+    integertime dt_step_sidm; /*!< timestep used if self-interaction probabilities greater than 0.2 are found */
+    long unsigned int NInteractions; /*!< Total number of interactions */
+#endif
+
+#if defined(SUBFIND)
+    int GrNr;
+    int SubNr;
+    int DM_NumNgb;
+    unsigned short targettask, origintask2;
+    int origintask, submark, origindex;
+    MyFloat DM_Hsml;
+    union
+    {
+        MyFloat DM_Density;
+        MyFloat DM_Potential;
+    } u;
+    union
+    {
+        MyFloat DM_VelDisp;
+        MyFloat DM_BindingEnergy;
+    } v;
+#ifdef FOF_DENSITY_SPLIT_TYPES
+    union
+    {
+        MyFloat int_energy;
+        MyFloat density_sum;
+    } w;
+#endif
+#endif
     
     float GravCost[GRAVCOSTLEVELS];   /*!< weight factor used for balancing the work-load */
     
 #ifdef WAKEUP
-    int dt_step;
+    integertime dt_step;
 #endif
     
-    
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
     MyDouble AGS_Hsml;          /*!< smoothing length (for gravitational forces) */
     MyFloat AGS_zeta;           /*!< factor in the correction term */
     MyDouble AGS_vsig;          /*!< signal velocity of particle approach, to properly time-step */
@@ -1707,6 +2203,26 @@ extern ALIGN(32) struct particle_data
 #endif
 #endif
     
+#ifdef DM_FUZZY
+    MyFloat AGS_Density;                /*!< density calculated corresponding to AGS routine (over interacting DM neighbors) */
+    MyFloat AGS_Gradients_Density[3];   /*!< density gradient calculated corresponding to AGS routine (over interacting DM neighbors) */
+    MyFloat AGS_Gradients2_Density[3][3];   /*!< density gradient calculated corresponding to AGS routine (over interacting DM neighbors) */
+    MyFloat AGS_Numerical_QuantumPotential; /*!< additional potential terms 'generated' by un-resolved compression [numerical diffusivity] */
+    MyFloat AGS_Dt_Numerical_QuantumPotential; /*!< time derivative of the above */
+#if (DM_FUZZY > 0)
+    MyFloat AGS_Psi_Re;
+    MyFloat AGS_Psi_Re_Pred;
+    MyFloat AGS_Dt_Psi_Re;
+    MyFloat AGS_Gradients_Psi_Re[3];
+    MyFloat AGS_Gradients2_Psi_Re[3][3];
+    MyFloat AGS_Psi_Im;
+    MyFloat AGS_Psi_Im_Pred;
+    MyFloat AGS_Dt_Psi_Im;
+    MyFloat AGS_Gradients_Psi_Im[3];
+    MyFloat AGS_Gradients2_Psi_Im[3][3];
+    MyFloat AGS_Dt_Psi_Mass;
+#endif
+#endif
 #if defined(AGS_FACE_CALCULATION_IS_ACTIVE)
     MyFloat NV_T[3][3];                                           /*!< holds the tensor used for gradient estimation */
 #endif
@@ -1715,13 +2231,20 @@ extern ALIGN(32) struct particle_data
  *DomainPartBuf;		/*!< buffer for particle data used in domain decomposition */
 
 
+#ifndef GDE_LEAN
 #define GDE_TIMEBEGIN(i) (P[i].a0)
 #define GDE_VMATRIX(i, a, b) (P[i].V_matrix[a][b])
 #define GDE_INITDENSITY(i) (P[i].init_density)
+#else
+#define GDE_TIMEBEGIN(i) (All.TimeBegin)
+#define GDE_VMATRIX(i, a, b) (0.0)
+#define GDE_INITDENSITY(i) (All.GDEInitStreamDensity)
+#endif
 
 #if defined(BLACK_HOLES)
 #define BPP(i) P[(i)]
 #endif
+
 
 
 /* the following struture holds data that is stored for each SPH particle in addition to the collisionless
@@ -1779,7 +2302,7 @@ extern struct sph_particle_data
     int Super_Timestep_j; /*!< records which sub-step if the super-stepping cycle the particle is in [needed for adaptive steps] */
 #endif
     
-#ifdef SINGLE_STAR_FORMATION
+#ifdef SINGLE_STAR_SINK_DYNAMICS
     MyFloat Density_Relative_Maximum_in_Kernel; /*!< hold density_max-density_i, for particle i, so we know if its a local maximum */
 #endif
     
@@ -1804,7 +2327,7 @@ extern struct sph_particle_data
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
         MyDouble Metallicity[NUM_METAL_SPECIES][3];
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
         MyDouble E_gamma_ET[N_RT_FREQ_BINS][3];
 #endif
     } Gradients;
@@ -1822,13 +2345,24 @@ extern struct sph_particle_data
 #ifdef HYDRO_PRESSURE_SPH
     MyDouble EgyWtDensity;          /*!< 'effective' rho to use in hydro equations */
 #endif
-    
-#if defined(ADAPTIVE_GRAVSOFT_FORGAS) && !defined(ADAPTIVE_GRAVSOFT_FORALL)
+
+#if defined(ADAPTIVE_GRAVSOFT_FORGAS) && !defined(AGS_HSML_CALCULATION_IS_ACTIVE)
     MyFloat AGS_zeta;               /*!< correction term for adaptive gravitational softening lengths */
 #endif
     
     MyFloat MaxSignalVel;           /*!< maximum signal velocity (needed for time-stepping) */
-    
+
+#ifdef CHIMES_STELLAR_FLUXES 
+    double Chimes_G0[CHIMES_LOCAL_UV_NBINS];    /*!< 6-13.6 eV flux, in Habing units */ 
+    double Chimes_fluxPhotIon[CHIMES_LOCAL_UV_NBINS];  /*!< ionising flux (>13.6 eV), in cm^-2 s^-1 */ 
+#ifdef CHIMES_HII_REGIONS 
+  double Chimes_G0_HII[CHIMES_LOCAL_UV_NBINS]; 
+  double Chimes_fluxPhotIon_HII[CHIMES_LOCAL_UV_NBINS]; 
+#endif // CHIMES_HII_REGIONS 
+#endif // CHIMES_STELLAR_FLUXES 
+#ifdef CHIMES_TURB_DIFF_IONS 
+  double ChimesNIons[TOTSIZE]; 
+#endif // CHIMES_TURB_DIFF_IONS 
     
 #if defined(TURB_DRIVING) || defined(OUTPUT_VORTICITY)
    MyFloat Vorticity[3];
@@ -1846,7 +2380,7 @@ extern struct sph_particle_data
 #endif
 #ifdef GALSF
   MyFloat Sfr;                      /*!< particle star formation rate */
-#if (GALSF_SFR_VIRIAL_SF_CRITERION==3)
+#if (GALSF_SFR_VIRIAL_SF_CRITERION>=3)
   MyFloat AlphaVirial_SF_TimeSmoothed;  /*!< dimensionless number > 0.5 if self-gravitating for smoothed virial criterion */
 #endif
 #endif
@@ -1862,6 +2396,9 @@ extern struct sph_particle_data
 #endif
 #endif
     
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_HII_REGIONS) 
+  MyFloat DelayTimeHII;             /*!< flag indicating particle is ionized by nearby star */
+#endif
 #ifdef GALSF_FB_TURNOFF_COOLING
   MyFloat DelayTimeCoolingSNe;      /*!< flag indicating cooling is suppressed b/c heated by SNe */
 #endif
@@ -1876,7 +2413,13 @@ extern struct sph_particle_data
 
 #ifdef TURB_DIFFUSION
   MyFloat TD_DiffCoeff;             /*!< effective diffusion coefficient for sub-grid turbulent diffusion */
+#ifdef TURB_DIFF_DYNAMIC
+  MyDouble h_turb;
+  MyDouble MagShear;
+  MyFloat TD_DynDiffCoeff;          /*!< improved Smag. coefficient (squared) for sub-grid turb. diff. - D. Rennehan */
 #endif
+#endif
+    
 #if defined(SPHAV_CD10_VISCOSITY_SWITCH)
   MyFloat NV_DivVel;                /*!< quantities specific to the Cullen & Dehnen viscosity switch */
   MyFloat NV_dt_DivVel;
@@ -1908,9 +2451,49 @@ extern struct sph_particle_data
 #endif
 
     
-    
-    
-    
+#if defined(RADTRANSFER)
+    MyFloat ET[N_RT_FREQ_BINS][6];      /*!< eddington tensor - symmetric -> only 6 elements needed: this is dimensionless by our definition */
+    MyFloat Je[N_RT_FREQ_BINS];         /*!< emissivity (includes sources like stars, as well as gas): units=E_gamma/time  */
+    MyFloat E_gamma[N_RT_FREQ_BINS];    /*!< photon energy (integral of dE_gamma/dvol*dVol) associated with particle [for simple frequency bins, equivalent to photon number] */
+    MyFloat Kappa_RT[N_RT_FREQ_BINS];   /*!< opacity [physical units ~ length^2 / mass]  */
+#ifdef RT_FLUXLIMITER
+    MyFloat Lambda_FluxLim[N_RT_FREQ_BINS]; /*!< dimensionless flux-limiter (0<lambda<1) */
+#endif
+#ifdef RT_EVOLVE_INTENSITIES
+    MyFloat Intensity[N_RT_FREQ_BINS][N_RT_INTENSITY_BINS]; /*!< intensity values along different directions, for each frequency */
+    MyFloat Intensity_Pred[N_RT_FREQ_BINS][N_RT_INTENSITY_BINS]; /*!< predicted [drifted] values of intensities */
+    MyFloat Dt_Intensity[N_RT_FREQ_BINS][N_RT_INTENSITY_BINS]; /*!< time derivative of intensities */
+#endif
+#ifdef RT_EVOLVE_FLUX
+    MyFloat Flux[N_RT_FREQ_BINS][3];    /*!< photon energy flux density (energy/time/area), for methods which track this explicitly (e.g. M1) */
+    MyFloat Flux_Pred[N_RT_FREQ_BINS][3];/*!< predicted photon energy flux density for drift operations (needed for adaptive timestepping) */
+    MyFloat Dt_Flux[N_RT_FREQ_BINS][3]; /*!< time derivative of photon energy flux density */
+#endif
+#ifdef RT_EVOLVE_ENERGY
+    MyFloat E_gamma_Pred[N_RT_FREQ_BINS]; /*!< predicted E_gamma for drift operations (needed for adaptive timestepping) */
+    MyFloat Dt_E_gamma[N_RT_FREQ_BINS]; /*!< time derivative of photon number in particle (used only with explicit solvers) */
+#endif
+#ifdef RT_RAD_PRESSURE_OUTPUT
+    MyFloat RadAccel[3];
+#endif
+#ifdef RT_INFRARED
+    MyFloat Radiation_Temperature; /* IR radiation field temperature (evolved variable ^4 power, for convenience) */
+    MyFloat Dt_E_gamma_T_weighted_IR; /* IR radiation temperature-weighted time derivative of photon energy (evolved variable ^4 power, for convenience) */
+    MyFloat Dust_Temperature; /* Dust temperature (evolved variable ^4 power, for convenience) */
+#endif
+#ifdef RT_CHEM_PHOTOION
+    MyFloat HI;                  /* HI fraction */
+    MyFloat HII;                 /* HII fraction */
+#ifndef COOLING
+    MyFloat Ne;               /* electron fraction */
+#endif
+#ifdef RT_CHEM_PHOTOION_HE
+    MyFloat HeI;                 /* HeI fraction */
+    MyFloat HeII;                 /* HeII fraction */
+    MyFloat HeIII;                 /* HeIII fraction */
+#endif
+#endif
+#endif
     
 #ifdef EOS_GENERAL
     MyFloat SoundSpeed;                   /* Sound speed */
@@ -1934,8 +2517,16 @@ extern struct sph_particle_data
 #endif
     
     
-#if defined(WAKEUP) && !defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if defined(WAKEUP) && !defined(AGS_HSML_CALCULATION_IS_ACTIVE)
     short int wakeup;                     /*!< flag to wake up particle */
+#endif
+    
+#if defined(OUTPUT_COOLRATE_DETAIL) && defined(COOLING)
+    MyFloat CoolingRate;
+    MyFloat HeatingRate;
+    MyFloat NetHeatingRateQ;
+    MyFloat HydroHeatingRate;
+    MyFloat MetalCoolingRate;
 #endif
     
 #if defined(COOLING) && defined(COOL_GRACKLE)
@@ -1955,6 +2546,22 @@ extern struct sph_particle_data
     gr_float grDI;
     gr_float grDII;
     gr_float grHDI;
+#endif
+#endif
+   
+#ifdef TURB_DIFF_DYNAMIC
+  MyDouble VelShear_bar[3][3];
+  MyDouble MagShear_bar;
+  MyDouble Velocity_bar[3];
+  MyDouble Velocity_hat[3];
+  MyFloat FilterWidth_bar;
+  MyFloat MaxDistance_for_grad;
+  MyDouble Norm_hat;
+  MyDouble Dynamic_numerator;
+  MyDouble Dynamic_denominator;
+#ifdef IO_TURB_DIFF_DYNAMIC_ERROR
+  MyDouble TD_DynDiffCoeff_error;
+  MyDouble TD_DynDiffCoeff_error_default;
 #endif
 #endif
     
@@ -2012,15 +2619,28 @@ extern struct data_nodelist
 extern struct gravdata_in
 {
     MyFloat Pos[3];
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
+#if defined(RT_USE_GRAVTREE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
     MyFloat Mass;
 #endif
+#if defined(SINGLE_STAR_TIMESTEPPING) || defined(COMPUTE_JERK_IN_GRAVTREE)
+    MyFloat Vel[3];
+#endif  
     int Type;
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
+#if defined(RT_USE_GRAVTREE) || defined(ADAPTIVE_GRAVSOFT_FORALL) || defined(ADAPTIVE_GRAVSOFT_FORGAS)
     MyFloat Soft;
 #if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
     MyFloat AGS_zeta;
 #endif
+#endif
+#ifdef SINGLE_STAR_FIND_BINARIES
+    MyFloat min_bh_t_orbital;   /*!<orbital time for binary */
+    MyDouble comp_dx[3];        /*!< position of binary companion */
+    MyDouble comp_dv[3];        /*!< velocity of binary companion */
+    MyDouble comp_Mass;         /*!< mass of binary companion */
+    int is_in_a_binary;
+#endif    
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    int SuperTimestepFlag;  /*!< 2 if allowed to super-timestep, 1 if a candidate for super-timestepping, 0 otherwise */
 #endif
     MyFloat OldAcc;
     int NodeList[NODELISTLENGTH];
@@ -2032,12 +2652,46 @@ extern struct gravdata_in
 extern struct gravdata_out
 {
     MyLongDouble Acc[3];
+#ifdef RT_USE_TREECOL_FOR_NH
+    MyDouble ColumnDensityBins[RT_USE_TREECOL_FOR_NH];
+#endif    
+#ifdef RT_OTVET
+    MyLongDouble ET[N_RT_FREQ_BINS][6];
+#endif
+#ifdef CHIMES_STELLAR_FLUXES 
+    double Chimes_G0[CHIMES_LOCAL_UV_NBINS]; 
+    double Chimes_fluxPhotIon[CHIMES_LOCAL_UV_NBINS]; 
+#endif 
 #ifdef EVALPOTENTIAL
     MyLongDouble Potential;
 #endif
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE
+    MyLongDouble tidal_tensorps[3][3];
+#endif
+#ifdef COMPUTE_JERK_IN_GRAVTREE
+    MyLongDouble GravJerk[3];
+#endif    
 #ifdef BH_CALC_DISTANCES
     MyFloat min_dist_to_bh;
     MyFloat min_xyz_to_bh[3];
+#ifdef SINGLE_STAR_FIND_BINARIES
+    MyFloat min_bh_t_orbital; //orbital time for binary
+    MyDouble comp_dx[3]; //position of binary companion
+    MyDouble comp_dv[3]; //velocity of binary companion
+    MyDouble comp_Mass; //mass of binary companion
+    int is_in_a_binary; // 1 if star is in a binary, 0 otherwise
+#endif    
+#ifdef SINGLE_STAR_TIMESTEPPING
+    MyFloat min_bh_freefall_time;    // minimum value of sqrt(R^3 / G(M_BH + M_particle)) as calculated from the tree-walk
+    MyFloat min_bh_approach_time; // smallest approach time t_a = |v_radial|/r
+    MyFloat min_bh_periastron; // closest anticipated periastron passage
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+    MyLongDouble COM_tidal_tensorps[3][3]; //tidal tensor evaluated at the center of mass without contribution from the companion
+    MyDouble COM_GravAccel[3]; //gravitational acceleration evaluated at the center of mass without contribution from the companion
+    int COM_calc_flag; //flag that tells whether this was only a rerun to get the acceleration ad the tidal tenor at the center of mass of a binary
+    int SuperTimestepFlag; // 2 if allowed to super-timestep, 1 if a candidate for super-timestepping, 0 otherwise
+#endif
+#endif  
 #endif
 }
  *GravDataResult,		/*!< holds the partial results computed for imported particles. Note: We use GravDataResult = GravDataGet, such that the result replaces the imported data */
@@ -2062,50 +2716,6 @@ extern struct info_block
 *InfoBlock;
 
 
-#ifdef BLACK_HOLES
-#define BHPOTVALUEINIT 1.0e30
-
-extern int N_active_loc_BHs;    /*!< number of active black holes on the LOCAL processor */
-
-
-extern struct blackhole_temp_particle_data       // blackholedata_topass
-{
-    MyIDType index;
-    MyFloat BH_InternalEnergy;
-    MyLongDouble accreted_Mass;
-    MyLongDouble accreted_BH_Mass;
-    MyLongDouble accreted_momentum[3];
-    MyLongDouble Mgas_in_Kernel;                 // mass/angular momentum for GAS/STAR/TOTAL components computed always now
-    MyLongDouble Mstar_in_Kernel;
-    MyLongDouble Malt_in_Kernel;
-    MyLongDouble Sfr_in_Kernel;
-    MyLongDouble Jgas_in_Kernel[3];
-    MyLongDouble Jstar_in_Kernel[3];
-    MyLongDouble Jalt_in_Kernel[3];
-#ifdef BH_GRAVACCRETION
-    MyLongDouble MgasBulge_in_Kernel;
-    MyLongDouble MstarBulge_in_Kernel;
-#endif
-#ifdef BH_DYNFRICTION
-    MyFloat DF_mean_vel[3];
-    MyFloat DF_rms_vel;
-    MyFloat DF_mmax_particles;
-#endif
-#if defined(BH_BONDI) || defined(BH_DRAG)
-    MyFloat BH_SurroundingGasVel[3];
-#endif
-    
-#if defined(BH_ALPHADISK_ACCRETION)
-    MyFloat mdot_alphadisk;             /*!< gives mdot of mass going into alpha disk */
-#endif
-
-#if defined(BH_GRAVCAPTURE_GAS)
-    MyFloat mass_to_swallow_edd;        /*!< gives the mass we want to swallow that contributes to eddington */
-#endif
-
-}
-*BlackholeTempInfo, *BlackholeDataPasserResult, *BlackholeDataPasserOut;
-#endif
 
 
 
@@ -2174,14 +2784,17 @@ enum iofields
   IO_SFR,
   IO_AGE,
   IO_GRAINSIZE,
+  IO_GRAINTYPE,
   IO_HSMS,
   IO_Z,
   IO_BHMASS,
   IO_BHMASSALPHA,
+  IO_BH_ANGMOM,
   IO_BHMDOT,
   IO_BHPROGS,
   IO_BH_DIST,
   IO_ACRB,
+  IO_SINKRAD,
   IO_POT,
   IO_ACCEL,
   IO_HII,
@@ -2190,6 +2803,11 @@ enum iofields
   IO_HeIII,
   IO_H2I,
   IO_H2II,
+  IO_CRATE,
+  IO_HRATE,
+  IO_NHRATE,
+  IO_HHRATE,
+  IO_MCRATE, 
   IO_HM,
   IO_HD,
   IO_DI,
@@ -2205,6 +2823,7 @@ enum iofields
   IO_DBDT,
   IO_IMF,
   IO_COSMICRAY_ENERGY,
+  IO_COSMICRAY_KAPPA,
   IO_COSMICRAY_ALFVEN,
   IO_DIVB,
   IO_ABVC,
@@ -2237,11 +2856,6 @@ enum iofields
   IO_SHEET_ORIENTATION,
   IO_INIT_DENSITY,
   IO_CAUSTIC_COUNTER,
-  IO_DMHSML,                    /* for 'SUBFIND_RESHUFFLE_CATALOGUE' option */
-  IO_DMDENSITY,
-  IO_DMVELDISP,
-  IO_DMHSML_V,                
-  IO_DMDENSITY_V,
   IO_VRMS,
   IO_VBULK,
   IO_VRAD,
@@ -2255,6 +2869,8 @@ enum iofields
   IO_AGS_SOFT,
   IO_AGS_RHO,
   IO_AGS_QPT,
+  IO_AGS_PSI_RE,
+  IO_AGS_PSI_IM,
   IO_AGS_ZETA,
   IO_AGS_OMEGA,
   IO_AGS_CORR,
@@ -2274,7 +2890,11 @@ enum iofields
   IO_grDI,
   IO_grDII,
   IO_grHDI,
-  IO_OSTAR,  
+  IO_OSTAR, 
+  IO_TURB_DYNAMIC_COEFF,
+  IO_TURB_DIFF_COEFF,
+  IO_DYNERROR,
+  IO_DYNERRORDEFAULT, 
   IO_LASTENTRY			/* This should be kept - it signals the end of the list */
 };
 
@@ -2283,19 +2903,13 @@ enum siofields
   SIO_GOFF,
   SIO_MTOT,
   SIO_GPOS,
-  SIO_MMEA,
-  SIO_RMEA,
-  SIO_MCRI,
-  SIO_RCRI,
-  SIO_MTOP,
-  SIO_RTOP,
-  SIO_DMEA,
-  SIO_DCRI,
-  SIO_DTOP,
-  SIO_MGAS,
-  SIO_MSTR,
-  SIO_TGAS,
-  SIO_LGAS,
+  SIO_DELTA_MSUB,
+  SIO_DELTA_RSUB,
+  SIO_DELTA_DISPSUB,
+  SIO_DELTA_MGASSUB,
+  SIO_DELTA_MSTSUB,
+  SIO_DELTA_TEMPSUB,
+  SIO_DELTA_LXSUB,
   SIO_NCON,
   SIO_MCON,
   SIO_BGPOS,
@@ -2329,7 +2943,6 @@ enum siofields
   SIO_PVEL,
   SIO_PTYP,
   SIO_PMAS,
-  SIO_PAGE,
   SIO_PID,
 
   SIO_LASTENTRY
@@ -2371,14 +2984,30 @@ extern ALIGN(32) struct NODE
 
   double GravCost;
   integertime Ti_current;
-
+#ifdef RT_USE_TREECOL_FOR_NH
+  MyFloat gasmass;
+#endif    
+#ifdef RT_USE_GRAVTREE
+  MyFloat stellar_lum[N_RT_FREQ_BINS]; /*!< luminosity in the node*/
+#ifdef CHIMES_STELLAR_FLUXES 
+  double chimes_stellar_lum_G0[CHIMES_LOCAL_UV_NBINS]; 
+  double chimes_stellar_lum_ion[CHIMES_LOCAL_UV_NBINS]; 
+#endif 
+#endif
 
 
 #ifdef BH_CALC_DISTANCES
-    MyFloat bh_mass;      /*!< holds the BH mass in the node.  Used for calculating tree based dist to closest bh */
-    MyFloat bh_pos[3];    /*!< holds the mass-weighted position of the the actual black holes within the node */
+  MyFloat bh_mass;      /*!< holds the BH mass in the node.  Used for calculating tree based dist to closest bh */
+  MyFloat bh_pos[3];    /*!< holds the mass-weighted position of the the actual black holes within the node */
+#if defined(SINGLE_STAR_TIMESTEPPING)
+  MyFloat bh_vel[3];    /*!< holds the mass-weighted avg. velocity of black holes in the node */
+  int N_BH;             /*!< holds the number of BH particles in the node. Used for refinement/search criteria */
+#endif  
 #endif
     
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    MyFloat rt_source_lum_s[3];     /*!< center of luminosity for sources in the node*/
+#endif
     
   MyFloat maxsoft;		/*!< hold the maximum gravitational softening of particle in the node */
   
@@ -2387,7 +3016,7 @@ extern ALIGN(32) struct NODE
   MyFloat mass_dm;
 #endif
 }
- *Nodes_base,			/*!< points to the actual memory allocted for the nodes */
+ *Nodes_base,			/*!< points to the actual memory allocated for the nodes */
  *Nodes;			/*!< this is a pointer used to access the nodes which is shifted such that Nodes[All.MaxPart]
 				   gives the first allocated node */
 
@@ -2395,6 +3024,10 @@ extern ALIGN(32) struct NODE
 extern struct extNODE
 {
   MyLongDouble dp[3];
+#ifdef RT_SEPARATELY_TRACK_LUMPOS
+    MyLongDouble rt_source_lum_dp[3];
+    MyFloat rt_source_lum_vs[3];
+#endif
 #ifdef DM_SCALARFIELD_SCREENING
   MyLongDouble dp_dm[3];
   MyFloat vs_dm[3];
@@ -2452,6 +3085,10 @@ extern int FB_Seed;
 
 
 
+#if defined(DM_SIDM)
+#define GEOFACTOR_TABLE_LENGTH 1000    /*!< length of the table used for the geometric factor spline */
+extern MyDouble GeoFactorTable[GEOFACTOR_TABLE_LENGTH];
+#endif
 
 #endif  /* ALLVARS_H  - please do not put anything below this line */
 

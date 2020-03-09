@@ -10,11 +10,10 @@
 #include "./galaxy_sf/blackholes/blackhole.h"
 #endif
 
-
 /* declarations of functions throughout the code */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part (adding/removing routines as necessary) 
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
  */
@@ -35,7 +34,6 @@ void get_core_set(void);
 void init_turb(void);
 void set_turb_ampl(void);
 void add_turb_accel(void);
-void reset_turb_temp(void);
 void log_turb_temp(void);
 
 void mpi_report_comittable_memory(long long BaseMem);
@@ -49,8 +47,9 @@ int does_particle_need_to_be_merged(int i);
 int does_particle_need_to_be_split(int i);
 double ref_mass_factor(int i);
 void merge_particles_ij(int i, int j);
-void split_particle_i(int i, int n_particles_split, int i_nearest, double r2_nearest);
-
+//void split_particle_i(int i, int n_particles_split, int i_nearest, double r2_nearest);
+void split_particle_i(int i, int n_particles_split, int i_nearest); 
+double gamma_eos(int i);
 void do_first_halfstep_kick(void);
 void do_second_halfstep_kick(void);
 void find_timesteps(void);
@@ -105,9 +104,12 @@ static inline double DMAX(double a, double b) { return (a > b) ? a : b; }
 static inline double DMIN(double a, double b) { return (a < b) ? a : b; }
 static inline int IMAX(int a, int b) { return (a > b) ? a : b; } 
 static inline int IMIN(int a, int b) { return (a < b) ? a : b; }
+static inline integertime TIMAX(integertime a, integertime b) { return (a > b) ? a : b; }
+static inline integertime TIMIN(integertime a, integertime b) { return (a < b) ? a : b; }
 static inline double MINMOD(double a, double b) {return (a>0) ? ((b<0) ? 0 : DMIN(a,b)) : ((b>=0) ? 0 : DMAX(a,b));}
 /* special version of MINMOD below: a is always the "preferred" choice, b the stability-required one. here we allow overshoot, just not opposite signage */
 static inline double MINMOD_G(double a, double b) {return a;}
+static inline double sigmoid_sqrt(double x) {return 0.5*(1 + x/sqrt(1+x*x));} /* Sigmoid ("turn-on") function (1 + x/(1+x^2))/2, interpolates between 0 as x->-infty and 1 as x->infty. Useful for cheaply doing smooth fits of e.g. EOS where different thermo processes turn on at certain temps */
 
 
 #ifdef BOX_SHEARING
@@ -128,6 +130,9 @@ int ngb_treefind_pairs_threads_targeted(MyDouble searchcenter[3], MyFloat hsml, 
 void do_distortion_tensor_kick(int i, double dt_gravkick);
 void set_predicted_sph_quantities_for_extra_physics(int i);
 void do_sph_kick_for_extra_physics(int i, integertime tstart, integertime tend, double dt_entr);
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+void do_fewbody_kick(int i, double fewbody_kick_dv[3], double dt);
+#endif
 
 void check_particle_for_temperature_minimum(int i);
 
@@ -188,7 +193,6 @@ void compare_partitions(void);
 void assign_unique_ids(void);
 int permut_data_compare(const void *a, const void *b);
 void  generate_permutation_in_active_list(void);
-void get_particle_numbers(char *fname, int num_files);
 
 void conduction(void);
 void conduction_matrix_multiply(double *in, double *out);
@@ -202,6 +206,9 @@ void fof_get_group_velocity(double *cmvel, int gr);
 int fof_find_dmparticles_evaluate(int target, int mode, int *nexport, int *nsend_local);
 void fof_compute_group_properties(int gr, int start, int len);
 
+#ifdef TURB_DIFF_DYNAMIC
+double INLINE_FUNC Get_Particle_Size_for_turb(int i);
+#endif
 void parallel_sort(void *base, size_t nmemb, size_t size, int (*compar) (const void *, const void *));
 void parallel_sort_comm(void *base, size_t nmemb, size_t size, int (*compar) (const void *, const void *), MPI_Comm comm);
 int compare_IDs(const void *a, const void *b);
@@ -270,6 +277,7 @@ double INLINE_FUNC Get_Particle_Expected_Area(double h);
 #ifdef EOS_ELASTIC
 void elastic_body_update_driftkick(int i, double dt_entr, int mode);
 #endif
+double INLINE_FUNC convert_internalenergy_soundspeed2(int i, double u);
 double INLINE_FUNC Particle_effective_soundspeed_i(int i);
 #ifdef MAGNETIC
 double INLINE_FUNC Get_Particle_BField(int i_particle_id, int k_vector_component);
@@ -279,7 +287,7 @@ double INLINE_FUNC Get_Particle_PhiField(int i_particle_id);
 double INLINE_FUNC Get_Particle_PhiField_DampingTimeInv(int i_particle_id);
 #endif
 #endif
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 double INLINE_FUNC Get_Particle_Size_AGS(int i);
 double get_particle_volume_ags(int j);
 #endif
@@ -304,6 +312,10 @@ double INLINE_FUNC hubble_function_external(double a);
 #endif
 
 void blackhole_accretion(void);
+#ifdef BH_WIND_SPAWN
+int blackhole_spawn_particle_wind_shell( int i, int dummy_sph_i_to_clone, int num_already_spawned );
+void spawn_bh_wind_feedback(void);
+#endif
 int blackhole_evaluate(int target, int mode, int *nexport, int *nsend_local);
 int blackhole_evaluate_swallow(int target, int mode, int *nexport, int *nsend_local);
 
@@ -363,10 +375,6 @@ int find_files(char *fname);
 int metals_compare_key(const void *a, const void *b);
 void enrichment_evaluate(int target, int mode);
 
-int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *hydro_evaluate_primary(void *p);
-void *hydro_evaluate_secondary(void *p);
-
 void pm_init_nonperiodic_allocate(void);
 
 void  pm_init_nonperiodic_free(void);
@@ -393,9 +401,6 @@ void treat_outflowing_particles(void);
 void set_injection_accel(void);
 
 
-int density_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *density_evaluate_primary(void *p);
-void *density_evaluate_secondary(void *p);
 int density_isactive(int n);
 
 size_t sizemax(size_t a, size_t b);
@@ -450,7 +455,7 @@ void do_turb_driving_step_first_half(void);
 void do_turb_driving_step_second_half(void);
 #endif
 
-double evaluate_NH_from_GradRho(MyFloat gradrho[3], double hsml, double rho, double numngb_ndim, double include_h);
+double evaluate_NH_from_GradRho(MyFloat gradrho[3], double hsml, double rho, double numngb_ndim, double include_h, int target);
 
 
 #ifdef GALSF
@@ -461,7 +466,7 @@ double calculate_individual_stellar_luminosity(double mdot, double mass, long i)
 double return_probability_of_this_forming_bh_from_seed_model(int i);
 
 // this structure needs to be defined here, because routines for feedback event rates, etc, are shared among files //
-struct addFBdata_in
+struct addFB_evaluate_data_in_
 {
     MyDouble Pos[3], Vel[3], Msne, unit_mom_SNe;
     MyFloat Hsml, V_i, SNe_v_ejecta;
@@ -473,9 +478,9 @@ struct addFBdata_in
 #endif
     int NodeList[NODELISTLENGTH];
 }
-*AddFBDataIn, *AddFBDataGet;
+*addFB_evaluate_DataIn_, *addFB_evaluate_DataGet_;
 
-void particle2in_addFB_fromstars(struct addFBdata_in *in, int i, int fb_loop_iteration);
+void particle2in_addFB_fromstars(struct addFB_evaluate_data_in_ *in, int i, int fb_loop_iteration);
 double mechanical_fb_calculate_eventrates(int i, double dt);
 #endif
 
@@ -484,26 +489,29 @@ double mechanical_fb_calculate_eventrates(int i, double dt);
 void apply_grain_dragforce(void);
 #endif
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || (defined(FLAG_NOT_IN_PUBLIC_CODE) && defined(GALSF))
+#ifdef RT_INFRARED
+double get_min_allowed_dustIRrad_temperature(void);
+double get_rt_ir_lambdadust_effective(double T, double rho, double *ne_guess, int target);
+#endif
+
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || (defined(RT_CHEM_PHOTOION) && defined(GALSF))
 double particle_ionizing_luminosity_in_cgs(long i);
 #endif
 
 
+#ifdef CHIMES_HII_REGIONS 
+void chimes_HII_regions_singledomain(void); 
+#endif
+
 
 #ifdef GALSF_FB_MECHANICAL
 void determine_where_SNe_occur(void);
-void mechanical_fb_calc(int feedback_type);
-int addFB_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist, int feedback_type);
-void *addFB_evaluate_primary(void *p, int feedback_type);
-void *addFB_evaluate_secondary(void *p, int feedback_type);
+void mechanical_fb_calc(int fb_loop_iteration);
 #endif
 
 #ifdef GALSF_FB_THERMAL
 void determine_where_addthermalFB_events_occur(void);
 void thermal_fb_calc(void);
-int addthermalFB_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *addthermalFB_evaluate_primary(void *p);
-void *addthermalFB_evaluate_secondary(void *p);
 #endif
 
 #ifdef COOL_METAL_LINES_BY_SPECIES
@@ -516,6 +524,10 @@ void ReadMultiSpeciesTables(int iT);
 char *GetMultiSpeciesFilename(int i, int hk);
 #endif
 
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(BH_WIND_CONTINUOUS)
+double bh_angleweight(double bh_lum_input, MyFloat bh_angle[3], double hR, double dx, double dy, double dz);
+double bh_angleweight_localcoupling(int j, double hR, double cos_theta, double r, double H_bh);
+#endif
 
 #if defined(GALSF_SUBGRID_WINDS)
 void assign_wind_kick_from_sf_routine(int i, double sm, double dtime, double* pvtau_return);
@@ -530,10 +542,6 @@ int blackhole_evaluate_PREPASS(int target, int mode, int *nexport, int *nSend_lo
 #if (GALSF_SUBGRID_WIND_SCALING==2)
 void disp_setup_smoothinglengths(void);
 void disp_density(void);
-int disp_density_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *disp_density_evaluate_primary(void *p);
-void *disp_density_evaluate_secondary(void *p);
-int disp_density_isactive(int i);
 #endif
 #endif
 
@@ -547,10 +555,7 @@ void determine_interior(void);
 int dissolvegas(void);
 void do_box_wrapping(void);
 double enclosed_mass(double R);
-void endrun(int);
-#ifndef IO_REDUCED_MODE
 void energy_statistics(void);
-#endif
 void ensure_neighbours(void);
 
 void output_log_messages(void);
@@ -651,31 +656,105 @@ double enclosed_mass(double R);
 void pm_setup_nonperiodic_kernel(void);
 
 
+#if defined(RADTRANSFER) || defined(RT_USE_GRAVTREE)
+#ifdef CHIMES_STELLAR_FLUXES 
+double chimes_G0_luminosity(double stellar_age, double stellar_mass); 
+double chimes_ion_luminosity(double stellar_age, double stellar_mass); 
+int rt_get_source_luminosity(int i, double sigma_0, double *lum, double *chimes_lum_G0, double *chimes_lum_ion); 
+#else 
+int rt_get_source_luminosity(int i, double sigma_0, double *lum);
+#endif 
+double rt_kappa(int j, int k_freq);
+double rt_absorb_frac_albedo(int j, int k_freq);
+double rt_absorption_rate(int i, int k_freq);
+double rt_diffusion_coefficient(int i, int k_freq);
+void rt_eddington_update_calculation(int j);
+void rt_update_driftkick(int i, double dt_entr, int mode);
+#endif
 #ifdef RT_SOURCE_INJECTION
 void rt_source_injection(void);
 #endif
 
+#ifdef RADTRANSFER
+void rt_set_simple_inits(void);
+#if defined(RT_EVOLVE_INTENSITIES)
+void rt_init_intensity_directions(void);
+#endif
+void rt_get_lum_gas(int target, double *je);
+double slab_averaging_function(double x);
+
+#ifdef RT_DIFFUSION_CG
+void rt_diffusion_cg_solve(void);
+#endif
+
+#ifdef RT_CHEM_PHOTOION
+double rt_return_photon_number_density(int i, int k);
+double rt_photoion_chem_return_temperature(int i, double internal_energy);
+void rt_update_chemistry(void);
+void rt_get_sigma(void);
+double rt_GetCoolingTime(int i, double u, double rho);
+double rt_cooling_photoheating(int i, double dt);
+double rt_DoCooling(int i, double dt_internal);
+double rt_DoHeating(int i, double dt_internal);
+double rt_get_cooling_rate(int i, double internal_energy);
+void rt_write_chemistry_stats(void);
+#endif
+
+#endif
 
 
 void find_block(char *label,FILE *fd);
 
+#ifdef GDE_DISTORTIONTENSOR
+void get_half_kick_distortion(int pindex, MyBigFloat half_kick_add[6][6]);
+void analyse_phase_space(int pindex,
+                         MyBigFloat *s_1, MyBigFloat *s_2, MyBigFloat *s_3,
+                         MyBigFloat *smear_x, MyBigFloat *smear_y, MyBigFloat *smear_z,
+                         MyBigFloat *second_deriv, MyBigFloat *sigma);
+MyBigFloat get_analytic_annihilation(MyBigFloat s_1, MyBigFloat s_2, MyBigFloat s_3,
+                                   MyBigFloat s_1_prime, MyBigFloat s_2_prime, MyBigFloat s_3_prime,
+                                   MyBigFloat second_deriv, MyBigFloat second_deriv_prime,
+                                   MyBigFloat dt, MyBigFloat sigma);
+MyBigFloat get_max_caustic_density(MyBigFloat s_1, MyBigFloat s_2,
+                                 MyBigFloat s_1_prime, MyBigFloat s_2_prime,
+                                 MyBigFloat second_deriv, MyBigFloat second_deriv_prime,
+                                 MyBigFloat sigma,
+                                 int pindex);
+void get_current_ps_info(int pindex, MyBigFloat * flde, MyBigFloat * psde);
+void do_phase_space_drift(int i, double dt_drift);
+void do_the_phase_space_kick(int i, double dt_gravkick);
+void do_long_range_phase_space_kick(int i, double dt_gravkick);
+/* some math functions we need from phasespace_math.c */
+void ludcmp(MyBigFloat ** a, int n, int *indx, MyBigFloat * d);
+MyBigFloat **matrix(long nrl, long nrh, long ncl, long nch);
+MyBigFloat *vector(long nl, long nh);
+void free_matrix(MyBigFloat ** m, long nrl, long nrh, long ncl, long nch);
+void free_vector(MyBigFloat * v, long nl, long nh);
+void mult_matrix(MyBigFloat ** matrix_a, MyBigFloat ** matrix_b, int dimension, MyBigFloat ** matrix_result);
+void mult_matrix_transpose_A(MyBigFloat ** matrix_a, MyBigFloat ** matrix_b, int dimension, MyBigFloat ** matrix_result);
+void luinvert(MyBigFloat ** input_matrix, int n, MyBigFloat ** inverse_matrix);
+void eigsrt(MyBigFloat d[], MyBigFloat ** v, int n);
+void jacobi(MyBigFloat ** a, int n, MyBigFloat d[], MyBigFloat ** v, int *nrot);
+#endif
 
+
+#if defined(COMPUTE_TIDAL_TENSOR_IN_GRAVTREE)
+#ifdef PMGRID
+void pmtidaltensor_periodic_diff(void);
+int pmtidaltensor_nonperiodic_diff(int grnr);
+void pmtidaltensor_periodic_fourier(int component);
+int pmtidaltensor_nonperiodic_fourier(int component, int grnr);
+#endif
+#endif
 
 int ags_gravity_kernel_shared_BITFLAG(short int particle_type_primary);
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 void ags_setup_smoothinglengths(void);
 void ags_density(void);
-int ags_density_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *ags_density_evaluate_primary(void *p);
-void *ags_density_evaluate_secondary(void *p);
 int ags_density_isactive(int i);
 double ags_return_maxsoft(int i);
 double ags_return_minsoft(int i);
 void AGSForce_calc(void);
-int AGSForce_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
-void *AGSForce_evaluate_primary(void *p);
-void *AGSForce_evaluate_secondary(void *p);
-int AGSForce_isactive(int i);
 #endif
 
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
@@ -683,21 +762,40 @@ void advect_mesh_point(int i, double dt);
 double calculate_face_area_for_cartesian_mesh(double *dp, double rinv, double l_side, double *Face_Area_Vec);
 #endif
 
-
-#ifdef ALTERNATIVE_PSORT
-void init_sort_ID(MyIDType *data, int ndata);
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+void subtract_companion_gravity(int i);
 #endif
+
 
 void hydro_gradient_calc(void);
 int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist, int gradient_iteration);
-void *GasGrad_evaluate_primary(void *p, int gradient_iteration);
-void *GasGrad_evaluate_secondary(void *p, int gradient_iteration);
 void local_slopelimiter(double *grad, double valmax, double valmin, double alim, double h, double shoot_tol);
+
+#ifdef TURB_DIFF_DYNAMIC
+void dynamic_diff_vel_calc(void);
+void dynamic_diff_calc(void);
+int DynamicDiff_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist, int dynamic_iteration);
+void *DynamicDiff_evaluate_primary(void *p, int dynamic_iteration);
+void *DynamicDiff_evaluate_secondary(void *p, int dynamic_iteration);
+#endif
 
 #ifdef PARTICLE_EXCISION
 void apply_excision();
 #endif
 
+#ifdef DM_SIDM
+double prob_of_interaction(double mass, double r, double h_si, double dV[3], integertime dt_step);
+double g_geo(double r);
+void calculate_interact_kick(double dV[3], double kick[3], double m);
+void init_geofactor_table(void);
+double geofactor_integ(double x, void * params);
+double geofactor_angle_integ(double u, void * params);
+void init_self_interactions();
+#ifdef GRAIN_COLLISIONS
+double return_grain_cross_section_per_unit_mass(int i);
+double prob_of_grain_interaction(double cx_per_unitmass, double mass, double r, double h_si, double dV[3], integertime dt_step, int j_ngb);
+#endif
+#endif
 
 
 
@@ -705,6 +803,34 @@ void apply_excision();
 double do_cbe_nvt_inversion_for_faces(int i);
 #endif
 
+#ifdef DM_FUZZY
+void do_dm_fuzzy_initialization(void);
+void do_dm_fuzzy_drift_kick(int pindex, double dt_entr, int mode);
+void DMGrad_gradient_calc(void);
+void do_dm_fuzzy_flux_computation(double HLLwt, double dt, double prev_a, double dv[3],
+                                  double GradRho_L[3], double GradRho_R[3],
+                                  double GradRho2_L[3][3], double GradRho2_R[3][3],
+                                  double rho_L, double rho_R, double dv_Right_minus_Left,
+                                  double Area[3], double fluxes[3], double AGS_Numerical_QuantumPotential_L, double AGS_Numerical_QuantumPotential_R, double *dt_egy_Numerical_QuantumPotential);
+void do_dm_fuzzy_flux_computation_old(double HLLwt, double dt, double m0, double prev_a, double dp[3], double dv[3],
+                                  double GradRho_L[3], double GradRho_R[3],
+                                  double GradRho2_L[3][3], double GradRho2_R[3][3],
+                                  double rho_L, double rho_R, double dv_Right_minus_Left,
+                                  double Area[3], double fluxes[3], double AGS_Numerical_QuantumPotential, double *dt_egy_Numerical_QuantumPotential);
+void dm_fuzzy_reconstruct_and_slopelimit_sub(double *u_R_f, double *u_L_f, double q_R, double dq_R_0[3], double q_L, double dq_L_0[3], double dx[3]);
+void dm_fuzzy_reconstruct_and_slopelimit(double *u_R, double du_R[3], double *u_L, double du_L[3],
+                                         double q_R, double dq_R[3], double d2q_R[3][3],
+                                         double q_L, double dq_L[3], double d2q_L[3][3],
+                                         double dx[3]);
+#endif
 
 
+#ifdef SINGLE_STAR_TIMESTEPPING
+void kepler_timestep(int i, double dt, double kick_dv[3], double drift_dx[3], int mode);
+void odeint_super_timestep(int i, double dt_super, double kick_dv[3], double drift_dx[3], int mode);
+double gravfac(double r, double mass);
+double gravfac2(double r, double mass);
+void grav_accel_jerk(double mass, double dx[3], double dv[3], double accel[3], double jerk[3]);
+double eccentric_anomaly(double mean_anomaly, double ecc);
+#endif
 

@@ -19,6 +19,7 @@
 #if defined(TURB_DRIVING_SPECTRUMGRID) && defined(BOX_PERIODIC) && (defined(TURB_DRIVING))
 
 
+#ifndef USE_FFTW3
 #ifdef NOTYPEPREFIX_FFTW
 #include        <rfftw_mpi.h>
 #else
@@ -27,6 +28,11 @@
 #else
 #include     <srfftw_mpi.h>
 #endif
+#endif
+#define cmplx_re(c) ((c).re)
+#define cmplx_im(c) ((c).im)
+#else /* FFTW3 */
+#include "../gravity/myfftw3.h"
 #endif
 
 #define  TURB_DRIVING_SPECTRUMGRID2 (2*(TURB_DRIVING_SPECTRUMGRID/2 + 1))
@@ -37,11 +43,31 @@ typedef long long large_array_offset;
 typedef unsigned int large_array_offset;
 #endif
 
+#ifndef USE_FFTW3
 static rfftwnd_mpi_plan fft_forward_plan;
 static int slabstart_x, nslab_x, slabstart_y, nslab_y;
 
 static int fftsize, maxfftsize;
+#else 
+//static fftw_plan fft_forward_plan;
+static fftw_plan fft_velx_plan, fft_vely_plan, fft_velz_plan;
+static fftw_plan fft_svelx_plan, fft_svely_plan, fft_svelz_plan;
+static fftw_plan fft_vrhox_plan, fft_vrhoy_plan, fft_vrhoz_plan;
+static fftw_plan fft_vortx_plan, fft_vorty_plan, fft_vortz_plan;
+static fftw_plan fft_dis1field_plan, fft_dis2field_plan; 
+static fftw_plan fft_rand_plan; 
+static fftw_plan fft_dens_plan; 
+
+static ptrdiff_t slabstart_x, nslab_x, slabstart_y, nslab_y;
+
+static ptrdiff_t fftsize, maxfftsize;
+static MPI_Datatype MPI_TYPE_PTRDIFF; 
+#endif
 static fftw_real *velfield[3];
+#ifdef TURB_DIFF_DYNAMIC
+static fftw_real *velbarfield[3];
+static fftw_real *velhatfield[3];
+#endif
 static fftw_real *smoothedvelfield[3];
 static fftw_real *vorticityfield[3];
 static fftw_real *velrhofield[3];
@@ -58,7 +84,12 @@ static fftw_complex *fft_of_field;
 
 static float *powerspec_turb_nearest_distance, *powerspec_turb_nearest_hsml;
 
+#ifndef USE_FFTW3
 void powerspec_turb_calc_and_bin_spectrum(fftw_real *field, int flag);
+#else 
+void powerspec_turb_calc_and_bin_spectrum(fftw_plan plan, fftw_real *field, int flag);
+#endif
+
 
 static struct data_in
 {
@@ -72,6 +103,10 @@ static struct data_out
 {
   MyFloat Distance;
   MyDouble Vel[3];
+#ifdef TURB_DIFF_DYNAMIC
+  MyDouble VelBar[3];
+  MyDouble VelHat[3];
+#endif
   MyDouble SmoothedVel[3];
   MyDouble Vorticity[3];
   MyDouble Density;
@@ -92,6 +127,10 @@ static double    Kbin[BINS_PS];
 static double    K0, K1;
 static double    binfac;
 static double    vel_disp[3];
+#ifdef TURB_DIFF_DYNAMIC
+static double    velbar_disp[3];
+static double    velhat_disp[3];
+#endif
 static double    velrho_disp[3];
 static double    empty_disp[3] = {0, 0, 0};
 
@@ -109,6 +148,7 @@ void powerspec_turb(int filenr)
   double tstart, tend;
   tstart = my_second();
 
+#ifndef USE_FFTW3
   /* Set up the FFTW plan  */
   fft_forward_plan = rfftw3d_mpi_create_plan(MPI_COMM_WORLD, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID,
 					     FFTW_REAL_TO_COMPLEX, FFTW_ESTIMATE | FFTW_IN_PLACE);
@@ -116,14 +156,36 @@ void powerspec_turb(int filenr)
   /* Workspace out the ranges on each processor. */
   rfftwnd_mpi_local_sizes(fft_forward_plan, &nslab_x, &slabstart_x, &nslab_y, &slabstart_y, &fftsize);
   MPI_Allreduce(&fftsize, &maxfftsize, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+#else 
+  // define MPI_TYPE_PTRDIFF */  
+  if (sizeof(ptrdiff_t) == sizeof(long long)) {
+    MPI_TYPE_PTRDIFF = MPI_LONG_LONG; 
+  } else if (sizeof(ptrdiff_t) == sizeof(long)) {
+    MPI_TYPE_PTRDIFF = MPI_LONG; 
+  } else if (sizeof(ptrdiff_t) == sizeof(int)) {
+    MPI_TYPE_PTRDIFF = MPI_INT; 
+  }
+
+  fftsize = fftw_mpi_local_size_3d_transposed(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID/2 + 1, 
+	  MPI_COMM_WORLD, &nslab_x, &slabstart_x, &nslab_y, &slabstart_y); 
+  MPI_Allreduce(&fftsize, &maxfftsize, 1, MPI_TYPE_PTRDIFF, MPI_MAX, MPI_COMM_WORLD); 
+#endif 
 
   /* allocate the memory to hold the FFT fields */
-
-
 
   velfield[0] = (fftw_real *) mymalloc("velfield[0]", maxfftsize * sizeof(fftw_real));
   velfield[1] = (fftw_real *) mymalloc("velfield[1]", maxfftsize * sizeof(fftw_real));
   velfield[2] = (fftw_real *) mymalloc("velfield[2]", maxfftsize * sizeof(fftw_real));
+
+#ifdef TURB_DIFF_DYNAMIC
+  velbarfield[0] = (fftw_real *) mymalloc("velbarfield[0]", maxfftsize * sizeof(fftw_real));
+  velbarfield[1] = (fftw_real *) mymalloc("velbarfield[1]", maxfftsize * sizeof(fftw_real));
+  velbarfield[2] = (fftw_real *) mymalloc("velbarfield[2]", maxfftsize * sizeof(fftw_real));
+
+  velhatfield[0] = (fftw_real *) mymalloc("velhatfield[0]", maxfftsize * sizeof(fftw_real));
+  velhatfield[1] = (fftw_real *) mymalloc("velhatfield[1]", maxfftsize * sizeof(fftw_real));
+  velhatfield[2] = (fftw_real *) mymalloc("velhatfield[2]", maxfftsize * sizeof(fftw_real));
+#endif
 
   smoothedvelfield[0] = (fftw_real *) mymalloc("smoothedvelfield[0]", maxfftsize * sizeof(fftw_real));
   smoothedvelfield[1] = (fftw_real *) mymalloc("smoothedvelfield[1]", maxfftsize * sizeof(fftw_real));
@@ -143,11 +205,87 @@ void powerspec_turb(int filenr)
 
   densityfield = (fftw_real *) mymalloc("densityfield", maxfftsize * sizeof(fftw_real));
 
+#ifdef USE_FFTW3 /* create plans */
+  fft_velx_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velfield[0], (fftw_complex *) velfield[0], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vely_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velfield[1], (fftw_complex *) velfield[1], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_velz_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velfield[2], (fftw_complex *) velfield[2], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_svelx_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  smoothedvelfield[0], (fftw_complex *) smoothedvelfield[0], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_svely_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  smoothedvelfield[1], (fftw_complex *) smoothedvelfield[1], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_svelz_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  smoothedvelfield[2], (fftw_complex *) smoothedvelfield[2], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vrhox_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velrhofield[0], (fftw_complex *) velrhofield[0], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vrhoy_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velrhofield[1], (fftw_complex *) velrhofield[1], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vrhoz_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  velrhofield[2], (fftw_complex *) velrhofield[2], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vortx_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  vorticityfield[0], (fftw_complex *) vorticityfield[0], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vorty_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  vorticityfield[1], (fftw_complex *) vorticityfield[1], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_vortz_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  vorticityfield[2], (fftw_complex *) vorticityfield[2], 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_dis1field_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  dis1field, (fftw_complex *) dis1field, 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_dis2field_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  dis2field, (fftw_complex *) dis2field, 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_rand_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  randomfield, (fftw_complex *) randomfield, 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+
+  fft_dens_plan = fftw_mpi_plan_dft_r2c_3d(TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, TURB_DRIVING_SPECTRUMGRID, 
+	  densityfield, (fftw_complex *) densityfield, 
+	  MPI_COMM_WORLD, FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT); 
+#endif
+
   workspace = (fftw_real *) mymalloc("workspace", maxfftsize * sizeof(fftw_real));
 
   memset(velfield[0], 0, maxfftsize * sizeof(fftw_real));
   memset(velfield[1], 0, maxfftsize * sizeof(fftw_real));
   memset(velfield[2], 0, maxfftsize * sizeof(fftw_real));
+
+#ifdef TURB_DIFF_DYNAMIC
+  memset(velbarfield[0], 0, maxfftsize * sizeof(fftw_real));
+  memset(velbarfield[1], 0, maxfftsize * sizeof(fftw_real));
+  memset(velbarfield[2], 0, maxfftsize * sizeof(fftw_real));
+
+  memset(velhatfield[0], 0, maxfftsize * sizeof(fftw_real));
+  memset(velhatfield[1], 0, maxfftsize * sizeof(fftw_real));
+  memset(velhatfield[2], 0, maxfftsize * sizeof(fftw_real));
+#endif
 
   memset(smoothedvelfield[0], 0, maxfftsize * sizeof(fftw_real));
   memset(smoothedvelfield[1], 0, maxfftsize * sizeof(fftw_real));
@@ -189,15 +327,57 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(velfield[0], 1);   /* only here the modes are counted */
   powerspec_turb_calc_and_bin_spectrum(velfield[1], 0);
   powerspec_turb_calc_and_bin_spectrum(velfield[2], 0);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_velx_plan, velfield[0], 1);   /* only here the modes are counted */
+  powerspec_turb_calc_and_bin_spectrum(fft_vely_plan, velfield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(fft_velz_plan, velfield[2], 0);
+#endif
 
   powerspec_turb_collect();
 
   sprintf(fname, "%s/powerspec_vel_%03d.txt", All.OutputDir, filenr);
   powerspec_turb_save(fname, vel_disp);
 
+
+#ifdef TURB_DIFF_DYNAMIC
+  /* Now compute the power spectrum of the velbar quantities */
+
+  for(i = 0; i < BINS_PS; i++)
+    {
+      SumPower[i] = 0;
+      CountModes[i] = 0;
+    }
+
+  powerspec_turb_calc_and_bin_spectrum(velbarfield[0], 1);   /* only here the modes are counted */
+  powerspec_turb_calc_and_bin_spectrum(velbarfield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(velbarfield[2], 0);
+
+  powerspec_turb_collect();
+
+  sprintf(fname, "%s/powerspec_velbar_%03d.txt", All.OutputDir, filenr);
+  powerspec_turb_save(fname, velbar_disp);
+
+  /* Now compute the power spectrum of the velhat quantities */
+
+  for(i = 0; i < BINS_PS; i++)
+    {
+      SumPower[i] = 0;
+      CountModes[i] = 0;
+    }
+
+  powerspec_turb_calc_and_bin_spectrum(velhatfield[0], 1);   /* only here the modes are counted */
+  powerspec_turb_calc_and_bin_spectrum(velhatfield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(velhatfield[2], 0);
+
+  powerspec_turb_collect();
+
+  sprintf(fname, "%s/powerspec_velhat_%03d.txt", All.OutputDir, filenr);
+  powerspec_turb_save(fname, velhat_disp);
+#endif
 
   /* Now compute the power spectrum of the smoothed velocities */
 
@@ -207,9 +387,15 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(smoothedvelfield[0], 1);   /* only here the modes are counted */
   powerspec_turb_calc_and_bin_spectrum(smoothedvelfield[1], 0);
   powerspec_turb_calc_and_bin_spectrum(smoothedvelfield[2], 0);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_svelx_plan, smoothedvelfield[0], 1);   /* only here the modes are counted */
+  powerspec_turb_calc_and_bin_spectrum(fft_svely_plan, smoothedvelfield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(fft_svelz_plan, smoothedvelfield[2], 0);
+#endif
 
   powerspec_turb_collect();
 
@@ -228,9 +414,15 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(velrhofield[0], 1);
   powerspec_turb_calc_and_bin_spectrum(velrhofield[1], 0);
   powerspec_turb_calc_and_bin_spectrum(velrhofield[2], 0);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_vrhox_plan, velrhofield[0], 1);
+  powerspec_turb_calc_and_bin_spectrum(fft_vrhoy_plan, velrhofield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(fft_vrhoz_plan, velrhofield[2], 0);
+#endif
 
   powerspec_turb_collect();
 
@@ -247,9 +439,15 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(vorticityfield[0], 1);
   powerspec_turb_calc_and_bin_spectrum(vorticityfield[1], 0);
   powerspec_turb_calc_and_bin_spectrum(vorticityfield[2], 0);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_vortx_plan, vorticityfield[0], 1);
+  powerspec_turb_calc_and_bin_spectrum(fft_vorty_plan, vorticityfield[1], 0);
+  powerspec_turb_calc_and_bin_spectrum(fft_vortz_plan, vorticityfield[2], 0);
+#endif
 
   powerspec_turb_collect();
 
@@ -267,7 +465,11 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(dis1field, 1);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_dis1field_plan, dis1field, 1);
+#endif
 
   powerspec_turb_collect();
 
@@ -285,7 +487,11 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(dis2field, 1);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_dis2field_plan, dis2field, 1);
+#endif
 
   powerspec_turb_collect();
 
@@ -301,7 +507,11 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(randomfield, 1);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_rand_plan, randomfield, 1);
+#endif
 
   powerspec_turb_collect();
 
@@ -316,7 +526,11 @@ void powerspec_turb(int filenr)
       CountModes[i] = 0;
     }
 
+#ifndef USE_FFTW3
   powerspec_turb_calc_and_bin_spectrum(densityfield, 1);
+#else 
+  powerspec_turb_calc_and_bin_spectrum(fft_dens_plan, densityfield, 1);
+#endif
 
   powerspec_turb_collect();
 
@@ -339,24 +553,51 @@ void powerspec_turb(int filenr)
   myfree(smoothedvelfield[2]);
   myfree(smoothedvelfield[1]);
   myfree(smoothedvelfield[0]);
+#ifdef TURB_DIFF_DYNAMIC
+  myfree(velhatfield[2]);
+  myfree(velhatfield[1]);
+  myfree(velhatfield[0]);
+  myfree(velbarfield[2]);
+  myfree(velbarfield[1]);
+  myfree(velbarfield[0]);
+#endif
   myfree(velfield[2]);
   myfree(velfield[1]);
   myfree(velfield[0]);
 
+#ifndef USE_FFTW3
   rfftwnd_mpi_destroy_plan(fft_forward_plan);
+#else 
+  fftw_destroy_plan(fft_dens_plan); 
+  fftw_destroy_plan(fft_rand_plan); 
+
+  fftw_destroy_plan(fft_dis2field_plan); 
+  fftw_destroy_plan(fft_dis1field_plan); 
+
+  fftw_destroy_plan(fft_vortz_plan); 
+  fftw_destroy_plan(fft_vorty_plan); 
+  fftw_destroy_plan(fft_vortx_plan); 
+
+  fftw_destroy_plan(fft_vrhoz_plan); 
+  fftw_destroy_plan(fft_vrhoy_plan); 
+  fftw_destroy_plan(fft_vrhox_plan); 
+
+  fftw_destroy_plan(fft_svelz_plan); 
+  fftw_destroy_plan(fft_svely_plan); 
+  fftw_destroy_plan(fft_svelx_plan); 
+
+  fftw_destroy_plan(fft_velz_plan); 
+  fftw_destroy_plan(fft_vely_plan); 
+  fftw_destroy_plan(fft_velx_plan); 
+#endif
 
   tend = my_second();
   
-#ifndef IO_REDUCED_MODE
-  if(ThisTask == 0)
-    {
-      printf("end turbulent power spectra  took %g seconds\n", timediff(tstart, tend));
-    }
-#endif
+  PRINT_STATUS("end turbulent power spectra  took %g seconds", timediff(tstart, tend));
 }
 
 
-
+#ifndef USE_FFTW3
 void powerspec_turb_calc_and_bin_spectrum(fftw_real *field, int flag)
 {
   double k2, kx, ky, kz;
@@ -397,8 +638,8 @@ void powerspec_turb_calc_and_bin_spectrum(fftw_real *field, int flag)
 	  
 	  ip = TURB_DRIVING_SPECTRUMGRID * (TURB_DRIVING_SPECTRUMGRID / 2 + 1) * (y - slabstart_y) + (TURB_DRIVING_SPECTRUMGRID / 2 + 1) * x + zz;
 	  
-	  double po = (fft_of_field[ip].re * fft_of_field[ip].re
-		       + fft_of_field[ip].im * fft_of_field[ip].im) / pow(TURB_DRIVING_SPECTRUMGRID, 6);
+	  double po = (cmplx_re(fft_of_field[ip]) * cmplx_re(fft_of_field[ip])
+		       + cmplx_im(fft_of_field[ip]) * cmplx_im(fft_of_field[ip])) / pow(TURB_DRIVING_SPECTRUMGRID, 6);
 	  	  
 	  if(k2 > 0)
 	    {
@@ -419,6 +660,70 @@ void powerspec_turb_calc_and_bin_spectrum(fftw_real *field, int flag)
 	    }
 	}
 }
+#else /* FFTW3 */
+void powerspec_turb_calc_and_bin_spectrum(fftw_plan fplan, fftw_real *field, int flag)
+{
+  double k2, kx, ky, kz;
+  int x, y, z, zz, ip;
+  
+  K0 = 2 * M_PI / All.BoxSize;	                        /* minimum k */
+  K1 = K0 * TURB_DRIVING_SPECTRUMGRID / 2;	                                /* maximum k */
+  binfac = BINS_PS / (log(K1) - log(K0));
+
+  /* Do the FFT of the velocity_field */  /* rhogrid -> velfield */
+  
+  fftw_execute(fplan); 
+  
+  fft_of_field = (fftw_complex *) field;
+
+  for(y = slabstart_y; y < slabstart_y + nslab_y; y++)
+    for(x = 0; x < TURB_DRIVING_SPECTRUMGRID; x++)
+      for(z = 0; z < TURB_DRIVING_SPECTRUMGRID; z++)
+	{
+	  zz = z;
+	  if(z >= TURB_DRIVING_SPECTRUMGRID / 2 + 1)
+	    zz = TURB_DRIVING_SPECTRUMGRID - z;
+	  
+	  if(x > TURB_DRIVING_SPECTRUMGRID / 2)
+	    kx = x - TURB_DRIVING_SPECTRUMGRID;
+	  else
+	    kx = x;
+	  if(y > TURB_DRIVING_SPECTRUMGRID / 2)
+	    ky = y - TURB_DRIVING_SPECTRUMGRID;
+	  else
+	    ky = y;
+	  if(z > TURB_DRIVING_SPECTRUMGRID / 2)
+	    kz = z - TURB_DRIVING_SPECTRUMGRID;
+	  else
+	    kz = z;
+
+	  k2 = kx * kx + ky * ky + kz * kz;
+	  
+	  ip = TURB_DRIVING_SPECTRUMGRID * (TURB_DRIVING_SPECTRUMGRID / 2 + 1) * (y - slabstart_y) + (TURB_DRIVING_SPECTRUMGRID / 2 + 1) * x + zz;
+	  
+	  double po = (cmplx_re(fft_of_field[ip]) * cmplx_re(fft_of_field[ip])
+		       + cmplx_im(fft_of_field[ip]) * cmplx_im(fft_of_field[ip])) / pow(TURB_DRIVING_SPECTRUMGRID, 6);
+	  	  
+	  if(k2 > 0)
+	    {
+	      if(k2 < (TURB_DRIVING_SPECTRUMGRID / 2.0) * (TURB_DRIVING_SPECTRUMGRID / 2.0))
+		{
+		  double k = sqrt(k2) * 2 * M_PI / All.BoxSize;
+		  
+		  if(k >= K0 && k < K1)
+		    {
+		      int bin = log(k / K0) * binfac;
+		      
+		      SumPower[bin] += po;
+		      
+		      if(flag)
+			CountModes[bin] += 1;
+		    }
+		}
+	    }
+	}
+}
+#endif
 
 
 
@@ -510,13 +815,7 @@ double powerspec_turb_obtain_fields(void)
 
   double tstart = my_second();
 
-#ifndef IO_REDUCED_MODE
-  if(ThisTask == 0)
-    {
-      printf("Start finding nearest gas-particle for mesh-cell centers (presently allocated=%g MB)\n", AllocatedBytes / (1024.0 * 1024.0));
-    }
-#endif
-    
+  PRINT_STATUS("Start finding nearest gas-particle for mesh-cell centers (presently allocated=%g MB)", AllocatedBytes / (1024.0 * 1024.0));
   large_array_offset i, n, Ncount = ((large_array_offset)nslab_x) * (TURB_DRIVING_SPECTRUMGRID * TURB_DRIVING_SPECTRUMGRID);  /* number of grid points on the local slab */
 
   powerspec_turb_nearest_distance = (float *) mymalloc("powerspec_turb_nearest_distance", sizeof(float) * Ncount);
@@ -545,7 +844,7 @@ double powerspec_turb_obtain_fields(void)
   /* we will repeat the whole thing for those points where we didn't find enough neighbours */
   do
     {
-      i = 0;			/* beginn with this index */
+      i = 0;			/* begin with this index */
 
       do
 	{
@@ -583,13 +882,8 @@ double powerspec_turb_obtain_fields(void)
 	  DataGet = (struct data_in *) mymalloc("DataGet", nimport * sizeof(struct data_in));
 	  DataIn = (struct data_in *) mymalloc("DataIn", nexport * sizeof(struct data_in));
 
-#ifndef IO_REDUCED_MODE
-	  if(ThisTask == 0)
-	    {
-	      printf("still finding nearest... (presently allocated=%g MB)\n", AllocatedBytes / (1024.0 * 1024.0));
-	    }
-#endif
-	  for(j = 0; j < nexport; j++)
+        PRINT_STATUS("still finding nearest... (presently allocated=%g MB)", AllocatedBytes / (1024.0 * 1024.0));
+        for(j = 0; j < nexport; j++)
 	    {
 	      place = DataIndexTable[j].Index;
 
@@ -677,6 +971,16 @@ double powerspec_turb_obtain_fields(void)
 		  velfield[1][ip] = DataOut[j].Vel[1];
 		  velfield[2][ip] = DataOut[j].Vel[2];
 
+#ifdef TURB_DIFF_DYNAMIC
+                  velbarfield[0][ip] = DataOut[j].VelBar[0];
+                  velbarfield[1][ip] = DataOut[j].VelBar[1];
+                  velbarfield[2][ip] = DataOut[j].VelBar[2];
+
+                  velhatfield[0][ip] = DataOut[j].VelHat[0];
+                  velhatfield[1][ip] = DataOut[j].VelHat[1];
+                  velhatfield[2][ip] = DataOut[j].VelHat[2];
+#endif
+
 		  smoothedvelfield[0][ip] = DataOut[j].SmoothedVel[0];
 		  smoothedvelfield[1][ip] = DataOut[j].SmoothedVel[1];
 		  smoothedvelfield[2][ip] = DataOut[j].SmoothedVel[2];
@@ -752,14 +1056,8 @@ double powerspec_turb_obtain_fields(void)
       if(ntot > 0)
 	{
 	  iter++;
-#ifndef IO_REDUCED_MODE
-	  if(iter > 0 && ThisTask == 0)
-	    {
-	      printf("powespec_vel nearest iteration %d: need to repeat for %lld particles.\n", iter, ntot);
-	    }
-#endif
-	  if(iter > MAXITER)
-	    terminate("failed to converge");
+	  if(iter > 0) PRINT_STATUS("powespec_vel nearest iteration %d: need to repeat for %lld particles", iter, ntot);
+	  if(iter > MAXITER) terminate("failed to converge");
 	}
     }
   while(ntot > 0);
@@ -821,7 +1119,87 @@ void powerspec_turb_calc_dispersion(void)
       vel_disp[dim] = vdisp_all / pow(TURB_DRIVING_SPECTRUMGRID, 3);      
     }
 
+#ifdef TURB_DIFF_DYNAMIC
+  /* velbar */
+  for(dim = 0; dim < 3; dim++)
+    {
+      double vsum = 0, vsum_all, vmean, vdisp = 0, vdisp_all;
 
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+        
+        vsum += velbarfield[dim][ip];
+      }
+
+      MPI_Allreduce(&vsum, &vsum_all, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+      vmean = vsum_all / pow(POWERSPEC_GRID, 3);
+
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+
+        velbarfield[dim][ip] -= vmean;
+      }
+
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+
+        vdisp += velbarfield[dim][ip] * velbarfield[dim][ip];
+      }
+
+      MPI_Allreduce(&vdisp, &vdisp_all, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
+      velbar_disp[dim] = vdisp_all / pow(POWERSPEC_GRID, 3);
+    }
+
+  /* velhat */
+  for(dim = 0; dim < 3; dim++)
+    {
+      double vsum = 0, vsum_all, vmean, vdisp = 0, vdisp_all;
+
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+
+        vsum += velhatfield[dim][ip];
+      }
+
+      MPI_Allreduce(&vsum, &vsum_all, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+      vmean = vsum_all / pow(POWERSPEC_GRID, 3);
+
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+
+        velhatfield[dim][ip] -= vmean;
+      }
+
+      for(i=0; i < nslab_x;i++)
+  for(j=0; j< POWERSPEC_GRID; j++)
+    for(k=0; k< POWERSPEC_GRID; k++)
+      {
+        int ip = POWERSPEC_GRID2 * (POWERSPEC_GRID * i + j) + k;
+
+        vdisp += velhatfield[dim][ip] * velhatfield[dim][ip];
+      }
+
+      MPI_Allreduce(&vdisp, &vdisp_all, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
+      velhat_disp[dim] = vdisp_all / pow(POWERSPEC_GRID, 3);
+    }
+#endif
   for(dim = 0; dim < 3; dim++)
     {
       double vsum = 0, vsum_all, vmean, vdisp = 0, vdisp_all;
@@ -924,10 +1302,7 @@ int powerspec_turb_find_nearest_evaluate(int target, int mode, int *nexport, int
 	      dx = pos[0] - P[j].Pos[0];
 	      dy = pos[1] - P[j].Pos[1];
 	      dz = pos[2] - P[j].Pos[2];
-
-	      /*  now find the closest image in the given box size  */
-            NEAREST_XYZ(dx,dy,dz,1);
-
+            NEAREST_XYZ(dx,dy,dz,1); /*  now find the closest image in the given box size  */
 	      r2 = dx * dx + dy * dy + dz * dz;
 	      if(r2 < r2max && r2 < h * h)
 		{
@@ -966,6 +1341,16 @@ int powerspec_turb_find_nearest_evaluate(int target, int mode, int *nexport, int
 	  velfield[0][ip] = P[index].Vel[0];
 	  velfield[1][ip] = P[index].Vel[1];
 	  velfield[2][ip] = P[index].Vel[2];
+
+#ifdef TURB_DIFF_DYNAMIC
+          velbarfield[0][ip] = SphP[index].Velocity_bar[0];
+          velbarfield[1][ip] = SphP[index].Velocity_bar[1];
+          velbarfield[2][ip] = SphP[index].Velocity_bar[2];
+
+          velhatfield[0][ip] = SphP[index].Velocity_hat[0];
+          velhatfield[1][ip] = SphP[index].Velocity_hat[1];
+          velhatfield[2][ip] = SphP[index].Velocity_hat[2];
+#endif
 
 	  smoothedvelfield[0][ip] = SphP[index].SmoothedVel[0];
 	  smoothedvelfield[1][ip] = SphP[index].SmoothedVel[1];
@@ -1006,6 +1391,14 @@ int powerspec_turb_find_nearest_evaluate(int target, int mode, int *nexport, int
 	  DataResult[target].Vel[0] = P[index].Vel[0];
 	  DataResult[target].Vel[1] = P[index].Vel[1];
 	  DataResult[target].Vel[2] = P[index].Vel[2];
+#ifdef TURB_DIFF_DYNAMIC
+          DataResult[target].VelBar[0] = SphP[index].Velocity_bar[0];
+          DataResult[target].VelBar[1] = SphP[index].Velocity_bar[1];
+          DataResult[target].VelBar[2] = SphP[index].Velocity_bar[2];
+          DataResult[target].VelHat[0] = SphP[index].Velocity_hat[0];
+          DataResult[target].VelHat[1] = SphP[index].Velocity_hat[1];
+          DataResult[target].VelHat[2] = SphP[index].Velocity_hat[2];
+#endif
 	  DataResult[target].SmoothedVel[0] = SphP[index].SmoothedVel[0];
 	  DataResult[target].SmoothedVel[1] = SphP[index].SmoothedVel[1];
 	  DataResult[target].SmoothedVel[2] = SphP[index].SmoothedVel[2];
