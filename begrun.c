@@ -251,6 +251,34 @@ void begrun(void)
       All.MaxSfrTimescale = all.MaxSfrTimescale;
 #endif
         
+#ifdef GALSF_EQS_POLYTROP
+ /*We are impossing the values for SF from the
+  * restart files. This could be deleted. 
+  * DOUBLE CHECK THIS!! */
+    if(ThisTask == 0)
+    {
+      printf("EoS Gamma Effective: was %e, now is %e\n",
+         All.SF_EOSGammaEffective, all.SF_EOSGammaEffective);
+    }
+
+    All.SF_EOSGammaEffective = all.SF_EOSGammaEffective;
+
+    if(ThisTask == 0)
+    {
+      printf("EoS Threshold Energy: was %e, now is %e\n",
+         All.SF_EOSEnergyAtThreshold_ERG, all.SF_EOSEnergyAtThreshold_ERG);
+    }
+ 
+    All.SF_EOSEnergyAtThreshold_ERG = all.SF_EOSEnergyAtThreshold_ERG;
+ 
+    if(ThisTask == 0)
+    {
+      printf("Schmidt Law Normalization: was %e, now is %e\n",
+         All.SF_SchmidtLawCoeff_MSUNpYRpKPC2, all.SF_SchmidtLawCoeff_MSUNpYRpKPC2     );
+    }
+    All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 = all.SF_SchmidtLawCoeff_MSUNpYRpKPC2;
+#endif //GALSF_EQS_POLYTROP
+
 
 #ifdef SPHAV_CD10_VISCOSITY_SWITCH
       All.ArtBulkViscConst = all.ArtBulkViscConst;
@@ -321,6 +349,11 @@ void begrun(void)
 #ifdef GALSF_EFFECTIVE_EQS
   init_clouds();
 #endif
+
+#ifdef GALSF_EQS_POLYTROP
+   init_eqs_polytrop();
+#endif
+
 
   char contfname[1000];
   sprintf(contfname, "%scont", All.OutputDir);
@@ -1344,6 +1377,66 @@ void read_parameter_file(char *fname)
       addr[nt] = &All.TempClouds;
       id[nt++] = REAL;
 #endif
+
+
+#ifdef GALSF_EQS_POLYTROP
+      /*it is not clear we need Generations*/
+      strcpy(tag[nt], "Generations");
+      addr[nt] = &All.Generations;
+      id[nt++] = INT;
+
+      strcpy(tag[nt], "SF_EOSGammaEffective");
+      addr[nt] = &All.SF_EOSGammaEffective;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSMinPhysDens_HpCM3");
+      addr[nt] = &All.SF_EOSMinPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSMinOverDens");
+      addr[nt] = &All.SF_EOSMinOverDens;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSEnergyAtThreshold_ERG");
+      addr[nt] = &All.SF_EOSEnergyAtThreshold_ERG;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_SchmidtLawCoeff_MSUNpYRpKPC2");
+      addr[nt] = &All.SF_SchmidtLawCoeff_MSUNpYRpKPC2;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_SchmidtLawExponent");
+      addr[nt] = &All.SF_SchmidtLawExponent;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSTempThreshMargin_DEX");
+      addr[nt] = &All.SF_EOSTempThreshMargin_DEX;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "GasFraction");
+      addr[nt] = &All.GasFraction;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxPhysDensOn");
+      addr[nt] = &All.SF_THRESH_MaxPhysDensOn;
+      id[nt++] = INT;
+
+      strcpy(tag[nt], "SF_THRESH_MinOverDens");
+      addr[nt] = &All.SF_THRESH_MinOverDens;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MinPhysDens_HpCM3");
+      addr[nt] = &All.SF_THRESH_MinPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxPhysDens_HpCM3");
+      addr[nt] = &All.SF_THRESH_MaxPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxTemp_K");
+      addr[nt] = &All.SF_THRESH_MaxTemp_K;
+      id[nt++] = REAL;
+#endif //GALSF_EQS_POLYTROP
         
         
 #ifdef GALSF_SUBGRID_WINDS
@@ -1371,10 +1464,10 @@ void read_parameter_file(char *fname)
       strcpy(tag[nt], "VariableWindSpecMomentum");
       addr[nt] = &All.VariableWindSpecMomentum;
       id[nt++] = REAL;
-#endif
+#endif //GALSF_SUBGRID_WIND_SCALING>0
 #endif // GALSF_SUBGRID_WINDS
 
-#endif
+#endif //GALSF
 
 #ifdef GALSF_EFFECTIVE_EQS
       strcpy(tag[nt], "FactorForSofterEQS");

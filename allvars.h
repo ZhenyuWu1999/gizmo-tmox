@@ -1785,6 +1785,37 @@ extern struct global_data_all_processes
   double TempClouds;
   double FactorForSofterEQS;
 #endif
+
+#ifdef GALSF_EQS_POLYTROP
+    /* Input parameters*/
+    int Generations;
+    double SF_EOSGammaEffective;
+    double SF_EOSMinPhysDens_HpCM3;
+    double EOSPhysDensThresh;
+    double SF_EOSMinOverDens;
+    double EOSOverDensThresh;
+    double SF_EOSEnergyAtThreshold_ERG;
+    double SF_EOSTempThreshMargin_DEX;
+    double SF_SchmidtLawCoeff_MSUNpYRpKPC2;
+    double SF_SchmidtLawExponent;
+    double SF_SchmidtLawCoeff_GpSpCM2;
+    /*Parameters used in algorithm
+     * may be possible to delete them */
+    double MaxPhysDensThresh;
+    double OrigGasMass;
+    int SF_THRESH_MaxPhysDensOn;
+    double SF_THRESH_MinOverDens;
+    double SF_THRESH_MinPhysDens_HpCM3;
+    double SF_THRESH_MaxPhysDens_HpCM3;
+    double SF_THRESH_MaxTemp_K;
+    long long TotN_star;
+    double GasFraction;
+    /* Used by wind feedback but defined 
+     * in EFFECTIVE_EQS so addded here  */
+    double EgySpecSN;
+    double FactorSN;
+#endif //GALSF_EQS_POLYTROP
+
     
     
 #ifdef GALSF_SUBGRID_WINDS

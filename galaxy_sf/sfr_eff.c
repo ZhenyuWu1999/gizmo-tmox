@@ -149,8 +149,37 @@ double evaluate_stellar_age_Gyr(double stellar_tform)
 /* simple routine to determine density thresholds and other common units for SF routines */
 void set_units_sfr(void)
 {
+#ifndef GALSF_EQS_POLYTROP
     All.OverDensThresh = All.CritOverDensity * All.OmegaBaryon * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
     All.PhysDensThresh = All.CritPhysDensity * PROTONMASS / (HYDROGEN_MASSFRAC * All.UnitDensity_in_cgs * All.HubbleParam*All.HubbleParam);
+#else
+    double cm_per_mpc = 3.085678e24;
+    All.EOSOverDensThresh = All.SF_EOSMinOverDens *  All.OmegaBaryon * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
+    All.EOSPhysDensThresh = All.SF_EOSMinPhysDens_HpCM3 * PROTONMASS / HYDROGEN_MASSFRAC / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam);
+    All.OverDensThresh = All.SF_THRESH_MinOverDens * All.OmegaBaryon * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
+    All.PhysDensThresh = All.SF_THRESH_MinPhysDens_HpCM3 *  PROTONMASS / HYDROGEN_MASSFRAC / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam);
+    All.MaxPhysDensThresh = All.SF_THRESH_MaxPhysDens_HpCM3 * PROTONMASS / HYDROGEN_MASSFRAC / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam);
+    All.SF_SchmidtLawCoeff_GpSpCM2 = All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 * 
+        pow(pow(cm_per_mpc / 1.e6, 2) / SOLAR_MASS, All.SF_SchmidtLawExponent - 1) / (1.e6 * SEC_PER_YEAR) *  
+        pow(All.GasFraction, (All.SF_SchmidtLawExponent - 1) / 2);
+    if(ThisTask==0)
+    {
+       printf("All.SF_THRESH_MinOverDens --> All.OverDensThresh : %e --> %e \n",All.SF_THRESH_MinOverDens,All.OverDensThresh);
+       printf("All.SF_THRESH_MinPhysDens_HpCM3 --> All.PhysDensThresh: %e --> %e \n",All.SF_THRESH_MinPhysDens_HpCM3,All.PhysDensThresh);
+       printf("All.SF_EOSMinOverDens --> All.EOSOverDensThresh: %e --> %e \n",All.SF_EOSMinOverDens,All.EOSOverDensThresh);
+       printf("All.SF_EOSMinPhysDens_HpCM3 --> All.EOSPhysDensThresh: %e --> %e \n",All.SF_EOSMinPhysDens_HpCM3,All.EOSPhysDensThresh);
+       printf("All.SF_THRESH_MaxPhysDens_HpCM3 --> All.MaxPhysDensThresh: %e --> %e \n",All.SF_THRESH_MaxPhysDens_HpCM3,All.MaxPhysDensThresh);
+       printf("All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 --> All.SF_SchmidtLawCoeff_GpSpCM2: %e --> %e \n",All.SF_SchmidtLawCoeff_MSUNpYRpKPC2,All.SF_SchmidtLawCoeff_GpSpCM2);
+       // Testing other parameters not really needed here
+       double meanweight = 4.0 / (1 + 3 * HYDROGEN_MASSFRAC);    /* note: assuming NEUTRAL GAS */
+       double SF_THRESH_MaxEny = 1 / meanweight * (1.0 / (GAMMA_DEFAULT-1)) * (BOLTZMANN / PROTONMASS) * All.SF_THRESH_MaxTemp_K;
+       SF_THRESH_MaxEny *= All.UnitMass_in_g / All.UnitEnergy_in_cgs; //now in int units
+       double egyEOSlim = All.SF_EOSEnergyAtThreshold_ERG * All.UnitMass_in_g / All.UnitEnergy_in_cgs;
+       printf("All.SF_THRESH_MaxTemp_K --> SF_THRESH_MaxEny: %e --> %e \n",All.SF_THRESH_MaxTemp_K,SF_THRESH_MaxEny);
+       printf("All.SF_EOSEnergyAtThreshold_ERG --> egyEOSlim: %e --> %e \n",All.SF_EOSEnergyAtThreshold_ERG,egyEOSlim);
+       printf("All.SF_EOSTempThreshMargin_DEX (lg[egyEOSlim] + DEX) : %e (%e) \n",All.SF_EOSTempThreshMargin_DEX,log10(egyEOSlim) + All.SF_EOSTempThreshMargin_DEX);
+    }
+#endif //GALSF_EQS_POLYTROP
 #ifdef GALSF_EFFECTIVE_EQS
     double meanweight = 4 / (1 + 3 * HYDROGEN_MASSFRAC);	/* note: assuming NEUTRAL GAS */
     All.EgySpecCold = All.TempClouds / (meanweight * (GAMMA_DEFAULT-1) * U_TO_TEMP_UNITS);
@@ -194,11 +223,38 @@ double get_starformation_rate(int i)
     int flag;
 #ifdef GALSF_EFFECTIVE_EQS
     double factorEVP, egyhot, ne, tcool, x, cloudmass;
-#endif
+#endif //GALSF_EFFECTIVE_EQS
 #ifdef GALSF_SUBGRID_WINDS
     if(SphP[i].DelayTime > 0) return 0;
-#endif
+#endif //GALSF_SUBGRID_WINDS
     
+#ifdef GALSF_EQS_POLYTROP 
+    /* Conditions for particle to fulfill star formation criteria:
+     * (a) its density is above the threshold for star formation AND
+     * (b) (its density is above the over density threshold OR no comoving integration) AND
+     * ( (c) its temperature is below the EoS threshold AND its density is above the EoS threshold ) OR
+     * (d) its temperature is below the fixed temperature threshold )
+     * that is  ======= if ( a AND b AND (c OR d) )  
+     * (a) and (b) are already applied in parent function, so:
+     * we need to check (c OR d) condition
+     * ------------ */
+    double meanweight = 4.0 / (1 + 3 * HYDROGEN_MASSFRAC);  /* note: assuming NEUTRAL GAS */
+    double SF_THRESH_MaxEny = 1 / meanweight * (1.0 / (GAMMA_DEFAULT-1)) * (BOLTZMANN / PROTONMASS) * All.SF_THRESH_MaxTemp_K;
+    SF_THRESH_MaxEny *= All.UnitMass_in_g / All.UnitEnergy_in_cgs; //now in int units
+    double egyEOSlim = All.SF_EOSEnergyAtThreshold_ERG * All.UnitMass_in_g / All.UnitEnergy_in_cgs;
+    // We check first d, if not we check c 
+    if ( SphP[i].InternalEnergy >= SF_THRESH_MaxEny)
+    { // No d) so check c
+        if ( log10(SphP[i].InternalEnergy) > log10(egyEOSlim) + All.SF_EOSTempThreshMargin_DEX || SphP[i].Density * All.cf_a3inv < All.EOSPhysDensThresh )
+        {
+             return 0;
+        }
+    }
+
+#endif //GALSF_EQS_POLYTROP
+
+
+
 #ifdef BH_WIND_SPAWN
     if(P[i].ID == All.AGNWindID) return 0;
 #endif
@@ -221,10 +277,12 @@ double get_starformation_rate(int i)
     if(tsfr<=0) return 0;
     
     
-#ifndef GALSF_EFFECTIVE_EQS
+#if !defined(GALSF_EFFECTIVE_EQS) && !defined(GALSF_EQS_POLYTROP)
     /* 'normal' sfr from density law above */
     rateOfSF = P[i].Mass / tsfr;
-#else
+#endif 
+
+#ifdef GALSF_EFFECTIVE_EQS
     factorEVP = pow(SphP[i].Density * All.cf_a3inv / All.PhysDensThresh, -0.8) * All.FactorEVP;
     egyhot = All.EgySpecSN / (1 + factorEVP) + All.EgySpecCold;
     ne = SphP[i].Ne;
@@ -237,6 +295,27 @@ double get_starformation_rate(int i)
     update_internalenergy_for_galsf_effective_eos(i,tcool,tsfr,x,rateOfSF); // updates entropies for the effective equation-of-state //
 #endif // GALSF_EFFECTIVE_EQS
     
+
+#ifdef GALSF_EQS_POLYTROP
+    /* get the pressure */
+    double pressure = SphP[i].Pressure;
+    /* convert to physical pressure */
+    pressure *= pow(All.cf_a3inv, GAMMA_DEFAULT);
+    /* convert to cgs units */
+    pressure *= All.UnitPressure_in_cgs;
+    /* Now we use SFR approx from Schaye & Dalla-Vecchia 2008*/
+    rateOfSF = All.SF_SchmidtLawCoeff_GpSpCM2 * P[i].Mass *
+           pow(pressure * All.HubbleParam * All.HubbleParam * GAMMA_DEFAULT / GRAVITY_G,
+           (All.SF_SchmidtLawExponent - 1) / 2); //
+    /* Now we correct units to be consistent be
+     * dtime in parent function */
+    rateOfSF *= All.UnitTime_in_s/All.HubbleParam;
+    //if (P[i].ID == 187701)
+    //{
+    //    printf("calc rate: ID=%lld rate= %e Mass=%e pressure=%e\n",P[i].ID,rateOfSF,P[i].Mass,pressure     );
+    //}
+    //Note: we are actually doing the cooling for the particle
+#endif //GALSF_EQS_POLYTROP
     
 #ifdef GALSF_SFR_MOLECULAR_CRITERION
     /* Krumholz & Gnedin fitting function for f_H2 as a function of local properties */
@@ -924,8 +1003,20 @@ void init_clouds(void)
 #endif
     }
 }
-#endif // GALSF_EFFECTIVE_EQS //
+#endif // GALSF_EFFECTIVE_EQS 
 
+#if defined(GALSF_EQS_POLYTROP)
+/* Routine to initialize quantities needed for the Schaye & Dalla-Vecchia effective equation of state */
+void init_eqs_polytrop(void)
+{
+    if(All.PhysDensThresh == 0)
+    {
+#if defined(GALSF_SUBGRID_WINDS)
+        if(All.WindEfficiency > 0) {if(ThisTask == 0) {printf("Windspeed: %g\n", sqrt(2 * All.WindEnergy     Fraction * All.FactorSN * All.EgySpecSN / (1 - All.FactorSN) / All.WindEfficiency));}}
+#endif // GALSF_SUBGRID_WINDS
+    }
+}
+#endif // GALSF_EQS_POLYTROP 
 
 
 #endif // GALSF

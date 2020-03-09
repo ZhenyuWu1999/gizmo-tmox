@@ -50,6 +50,12 @@ double get_pressure(int i)
 #ifdef GALSF_EFFECTIVE_EQS /* modify pressure to 'interpolate' between effective EOS and isothermal, with the Springel & Hernquist 2003 'effective' EOS */
     if(SphP[i].Density*All.cf_a3inv >= All.PhysDensThresh) {press = All.FactorForSofterEQS * press + (1 - All.FactorForSofterEQS) * All.cf_afac1 * (gamma_eos_index-1) * SphP[i].Density * All.InitGasU;}
 #endif    
+
+#ifdef GALSF_EQS_POLYTROP
+  /* The EQS of Schaye & Della-Vecchia is imposed as a limit in
+   * cooling.c so that internaenergy of the particle will get 
+   * provide the correct pressure in line 48*/
+#endif
     
 #ifdef EOS_HELMHOLTZ /* pass the necessary quantities to wrappers for the Timms EOS */
     struct eos_input eos_in;

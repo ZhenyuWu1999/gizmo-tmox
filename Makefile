@@ -167,6 +167,27 @@ FINCL =
 
 
 
+#------------------------------- IfA Cluster cuillin ------------------------------
+ifeq ($(SYSTYPE),"cuillin")
+CC       =  mpicc
+CXX      =  mpiCC
+FC       =  mpif90 #-nofor_main
+OPTIMIZE = -O3
+MPICHLIB =
+GMP_INCL =
+GMP_LIBS =
+GSL_INCL =
+GSL_LIBS =
+FFTW_INCL=
+FFTW_LIBS=
+HDF5INCL = -I$(HDF5_HOME)/include -DH5_USE_16_API
+HDF5LIB  = -L$(HDF5_HOME)/lib -lhdf5 -lz
+endif
+
+## module purge
+## module load intel/2019 openmpi/3.1.2/gcc/7.3.0 hdf5/1.10.4/gcc/7
+
+
 
 #----------------------------------------------------------------------------------------------
 ifeq ($(SYSTYPE),"Stampede")

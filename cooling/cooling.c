@@ -119,7 +119,27 @@ void do_the_cooling_for_particle(int i)
         unew = uold + dt * (rt_DoHeating(i, dt) + rt_DoCooling(i, dt));
 #endif
         
-        
+#ifdef GALSF_EQS_POLYTROP
+        /* We prevent particles to cool below the effective EoS.
+         * Feels that there must be a more efficient way
+         * to code this */
+        if((SphP[i].Density*All.cf_a3inv > All.EOSPhysDensThresh) && ((All.ComovingIntegrationOn==0) ||  (SphP[i].Density>=All.EOSOverDensThresh)))
+        {
+            /* physical energy in cgs units -> to int units */
+            double egycurrent = All.SF_EOSEnergyAtThreshold_ERG * All.UnitMass_in_g / All.UnitEnergy_in_cgs;
+            /* physical pressure */
+            double pressure = (GAMMA_DEFAULT-1.0) * All.EOSPhysDensThresh * egycurrent *
+                pow(SphP[i].Density * All.cf_a3inv / All.EOSPhysDensThresh, All.SF_EOSGammaEffective);
+            /* convert pressure to comoving pressure */
+            pressure /= pow(All.cf_a3inv, GAMMA_DEFAULT);
+            /* Effective energy */
+            double egyeff = pressure / (SphP[i].Density * (GAMMA_DEFAULT-1.0) );
+            /* And we overwrite ONLY IF egyeff
+             * is higher than its current energy */
+            unew = DMAX(unew, egyeff);
+        }
+
+#endif  
         
         
 #if defined(BH_THERMALFEEDBACK)
@@ -129,7 +149,6 @@ void do_the_cooling_for_particle(int i)
             SphP[i].Injected_BH_Energy = 0;
 		}
 #endif
-        
 
 
         
@@ -1150,7 +1169,8 @@ void ReadMultiSpeciesTables(int iT)
 char *GetMultiSpeciesFilename(int i, int hk)
 {
     static char fname[100];
-    if(i<0) i=0; if(i>48) i=48;
+    if(i<0) { i=0; }
+    if(i>48) { i=48; }
     if(hk==0) {
         sprintf(fname,"./spcool_tables/spcool_%d",i);
     } else {
