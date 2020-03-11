@@ -36,19 +36,8 @@ int does_particle_need_to_be_merged(int i)
 #ifdef GRAIN_RDI_TESTPROBLEM
     return 0;
 #endif
-#ifdef BH_WIND_SPAWN
-    if(P[i].ID == All.AGNWindID)
-    {
-#ifdef BH_DEBUG_SPAWN_JET_TEST
-        MyFloat vr2 = (P[i].Vel[0]*P[i].Vel[0] + P[i].Vel[1]*P[i].Vel[1] + P[i].Vel[2]*P[i].Vel[2]) * All.cf_a2inv; // physical
-        if(vr2 <= 0.01 * All.BAL_v_outflow*All.BAL_v_outflow) {return 1;} else {return 0;} // merge only if velocity condition satisfied, even if surrounded by more massive particles //
-#else
-        if(P[i].Mass < (All.MaxMassForParticleSplit * ref_mass_factor(i))) return 1;
-#endif
-    }
-#endif
-    if((P[i].Type>0) && (P[i].Mass > 0.5*All.MinMassForParticleMerger*ref_mass_factor(i))) return 0;
-    if(P[i].Mass <= (All.MinMassForParticleMerger* ref_mass_factor(i))) return 1;
+    if((P[i].Type>0) && (P[i].Mass > 0.5*All.MinMassForParticleMerger*ref_mass_factor(i))) {return 0;}
+    if(P[i].Mass <= (All.MinMassForParticleMerger* ref_mass_factor(i))) {return 1;}
     return 0;
 #endif
 }
@@ -58,11 +47,11 @@ int does_particle_need_to_be_merged(int i)
     when particles become too massive, but it could also be done when Hsml gets very large, densities are high, etc */
 int does_particle_need_to_be_split(int i)
 {
-    if(P[i].Type != 0) return 0; // default behavior: only gas particles split //
+    if(P[i].Type != 0) {return 0;} // default behavior: only gas particles split //
 #ifdef PREVENT_PARTICLE_MERGE_SPLIT
     return 0;
 #else
-    if(P[i].Mass >= (All.MaxMassForParticleSplit * ref_mass_factor(i))) return 1;
+    if(P[i].Mass >= (All.MaxMassForParticleSplit * ref_mass_factor(i))) {return 1;}
     return 0;
 #endif
 }
@@ -92,13 +81,11 @@ void merge_and_split_particles(void)
         int target_index; 
     } *Ptmp; 
 
-    int target_for_merger,dummy=0,numngb_inbox,startnode,i,j,n;
-    double threshold_val;
+    int target_for_merger,dummy=0,numngb_inbox,startnode,i,j,n; double threshold_val;
     int n_particles_merged,n_particles_split,n_particles_gas_split,MPI_n_particles_merged,MPI_n_particles_split,MPI_n_particles_gas_split;
     Ngblist = (int *) mymalloc("Ngblist",NumPart * sizeof(int));
     Gas_split=0; n_particles_merged=0; n_particles_split=0; n_particles_gas_split=0; MPI_n_particles_merged=0; MPI_n_particles_split=0; MPI_n_particles_gas_split=0;
-
-    Ptmp = (struct flags_merg_split *) mymalloc("Ptmp", NumPart * sizeof(struct flags_merg_split));  
+    Ptmp = (struct flags_merg_split *) mymalloc("Ptmp", NumPart * sizeof(struct flags_merg_split));
 
     // TO: need initialization 
     for (i = 0; i < NumPart; i++) {
@@ -106,12 +93,10 @@ void merge_and_split_particles(void)
       Ptmp[i].target_index = -1;  
     }
 
-    for (i = 0; i < NumPart; i++) {
-
+    for (i = 0; i < NumPart; i++)
+    {
         int Pi_BITFLAG = (1 << (int)P[i].Type); // bitflag for particles of type matching "i", used for restricting neighbor search
-        
-        if (P[i].Mass <= 0) 
-            continue; 
+        if (P[i].Mass <= 0) continue;
 
 #ifdef PM_HIRES_REGION_CLIPDM
         /* here we need to check whether a low-res DM particle is surrounded by all high-res particles, 
@@ -192,26 +177,13 @@ void merge_and_split_particles(void)
                 {
                     target_for_merger = -1;
                     threshold_val = MAX_REAL_NUMBER;
-                    /* loop over neighbors */
-                    for(n=0; n<numngb_inbox; n++)
+                    for(n=0; n<numngb_inbox; n++) /* loop over neighbors */
                     {
-                        j = Ngblist[n];
-                        /* make sure we're not taking the same particle (and that its available to be merged into)! */
-                        if((j>=0)&&(j!=i)&&(P[j].Type==P[i].Type)&&(P[j].Mass > P[i].Mass)&&(P[i].Mass+P[j].Mass < All.MaxMassForParticleSplit) && (Ptmp[j].flag == 0)) {
-#ifdef BH_WIND_SPAWN
-                            if(P[j].ID != All.AGNWindID) 
-#endif
-                            {
-#ifdef BH_WIND_SPAWN
-                                double v2_tmp=0,vr_tmp=0; int ktmp=0; for(ktmp=0;ktmp<3;ktmp++) {v2_tmp+=(P[i].Vel[ktmp]-P[j].Vel[ktmp])*(P[i].Vel[ktmp]-P[j].Vel[ktmp]); vr_tmp+=(P[i].Vel[ktmp]-P[j].Vel[ktmp])*(P[i].Pos[ktmp]-P[j].Pos[ktmp]);}
-                                if(v2_tmp > 0) {v2_tmp=sqrt(v2_tmp*All.cf_a2inv);} else {v2_tmp=0;}
-                                if(((v2_tmp < 0.2*All.BAL_v_outflow) || (v2_tmp < 0.9*Particle_effective_soundspeed_i(j)*All.cf_afac3)) && (vr_tmp < 0)) /* check if particle has strongly decelerated to be either sub-sonic or well-below launch velocity, and two particles are approaching */
-#endif
-                                {
-                                    if(P[j].Mass<threshold_val) {threshold_val=P[j].Mass; target_for_merger=j;} // mass-based //
-                                }
-                            }
-                        }
+                        j = Ngblist[n]; double m_eff = P[j].Mass; int do_allow_merger = 0; // boolean flag to check
+                        if((P[j].Mass >= P[i].Mass) && (P[i].Mass+P[j].Mass < All.MaxMassForParticleSplit)) {do_allow_merger = 1;}
+                        /* make sure we're not taking the same particle (and that its available to be merged into)! and that its the least-massive available candidate for merging onto */
+                        if((j<0)||(j==i)||(P[j].Type!=P[i].Type)||(P[j].Mass<=0)||(Ptmp[j].flag!=0)||(m_eff>=threshold_val)) {do_allow_merger=0;}
+                        if(do_allow_merger) {threshold_val=m_eff; target_for_merger=j;} /* tell the code this can be merged! */
                     }
                     if (target_for_merger >= 0) { /* mark as merging pairs */
                         Ptmp[i].flag = 1; Ptmp[target_for_merger].flag = 3; Ptmp[i].target_index = target_for_merger; 
@@ -353,24 +325,7 @@ void split_particle_i(int i, int n_particles_split, int i_nearest)
     //memcpy(P[j],P[i],sizeof(struct particle_data)); // safer copy to make sure we don't just end up with a pointer re-direct
 
 
-    // TO: we will reconstruct time bins anyway. We don't have to update the active particle list here 
-#if 0
-    /* the particle needs to be 'born active' and added to the active set */
-    NextActiveParticle[j] = FirstActiveParticle; FirstActiveParticle = j; NumForceUpdate++;
-    /* likewise add it to the counters that register how many particles are in each timebin */
-    TimeBinCount[P[j].TimeBin]++; if(P[i].Type==0) {TimeBinCountSph[P[j].TimeBin]++;}
-    PrevInTimeBin[j] = i; NextInTimeBin[j] = NextInTimeBin[i]; if(NextInTimeBin[i] >= 0) {PrevInTimeBin[NextInTimeBin[i]] = j;}
-    NextInTimeBin[i] = j; if(LastInTimeBin[P[i].TimeBin] == i) {LastInTimeBin[P[i].TimeBin] = j;}
-#endif
     // need to assign new particle a unique ID:
-    /*
-        -- old method -- we gave it a bit-flip from the original particle to signify the split 
-        (problem is, this will eventually roll over into itself and/or overlap, and/or overflow buffers, if we allow multiple splits)
-    unsigned int bits;
-    int SPLIT_GENERATIONS = 4;
-    for(bits = 0; SPLIT_GENERATIONS > (1 << bits); bits++);
-    P[i].ID += ((MyIDType) 1 << (sizeof(MyIDType) * 8 - bits));
-    */
     // new method: preserve the original "ID" field, but assign a unique -child- ID: this is unique up to ~32 *GENERATIONS* of repeated splitting!
     P[j].ID_child_number = P[i].ID_child_number + (MyIDType)(1 << ((int)P[i].ID_generation)); // particle 'i' retains its child number; this ensures uniqueness
     P[i].ID_generation = P[i].ID_generation + 1;
@@ -793,6 +748,7 @@ void rearrange_particle_sequence(void)
                 SphP[i] = SphP[j];
                 SphP[j] = sphsave;  /* have the gas particle take its sph pointer with it */
 
+                
                 /* ok we've now swapped the ordering so the gas particle is still inside the block */
                 flag = 1;
             }
@@ -819,6 +775,7 @@ void rearrange_particle_sequence(void)
                 SphP[i] = SphP[N_gas - 1];
                 /* swap with properties of last gas particle (i-- below will force a check of this so its ok) */
                 
+                
                 P[N_gas - 1] = P[NumPart - 1]; /* redirect the final gas pointer to go to the final particle (BH) */
                 N_gas--; /* shorten the total N_gas count */
                 count_gaselim++; /* record that a BH was eliminated */
@@ -839,8 +796,7 @@ void rearrange_particle_sequence(void)
     MPI_Allreduce(&count_gaselim, &tot_gaselim, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
     MPI_Allreduce(&count_bhelim, &tot_bhelim, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
     
-    if(count_elim)
-        flag = 1;
+    if(count_elim) {flag = 1;}
     
     if(ThisTask == 0) {if(tot_elim > 0) {printf("Rearrange: Eliminated %d/%d gas/star particles and merged away %d black holes.\n", tot_gaselim, tot_elim - tot_gaselim - tot_bhelim, tot_bhelim);}}
     
@@ -851,8 +807,7 @@ void rearrange_particle_sequence(void)
 #endif
     
     MPI_Allreduce(&flag, &flag_sum, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-    if(flag_sum)
-        reconstruct_timebins();
+    if(flag_sum) {reconstruct_timebins();}
 }
 
 

@@ -82,8 +82,11 @@ void assign_imf_properties_from_starforming_gas(int i)
 #endif
     double rad_flux_uv = 1;
     double cr_energy_density = 0;
-
+#ifdef SINGLE_STAR_SINK_DYNAMICS
+    P[i].IMF_FormProps[0] = P[i].min_dist_to_bh; // min distance to nearest sink particle
+#else
     P[i].IMF_FormProps[0] = P[i].IMF_Mturnover; // IMF turnover mass as defined above
+#endif
     P[i].IMF_FormProps[1] = SphP[i].Density * All.cf_a3inv; // density
     P[i].IMF_FormProps[2] = SphP[i].InternalEnergyPred; // thermal internal energy (use to calculate temperature)
     P[i].IMF_FormProps[3] = Particle_effective_soundspeed_i(i) * All.cf_afac3; // sound speed (not trivially related to temperature if CRs, etc included)
@@ -146,6 +149,7 @@ double evaluate_stellar_age_Gyr(double stellar_tform)
 
 
 
+
 /* simple routine to determine density thresholds and other common units for SF routines */
 void set_units_sfr(void)
 {
@@ -159,11 +163,11 @@ void set_units_sfr(void)
     All.OverDensThresh = All.SF_THRESH_MinOverDens * All.OmegaBaryon * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
     All.PhysDensThresh = All.SF_THRESH_MinPhysDens_HpCM3 *  PROTONMASS / HYDROGEN_MASSFRAC / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam);
     All.MaxPhysDensThresh = All.SF_THRESH_MaxPhysDens_HpCM3 * PROTONMASS / HYDROGEN_MASSFRAC / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam);
-    All.SF_SchmidtLawCoeff_GpSpCM2 = All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 * 
-        pow(pow(cm_per_mpc / 1.e6, 2) / SOLAR_MASS, All.SF_SchmidtLawExponent - 1) / (1.e6 * SEC_PER_YEAR) *  
+    All.SF_SchmidtLawCoeff_GpSpCM2 = All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 *
+        pow(pow(cm_per_mpc / 1.e6, 2) / SOLAR_MASS, All.SF_SchmidtLawExponent - 1) / (1.e6 * SEC_PER_YEAR) *
         pow(All.GasFraction, (All.SF_SchmidtLawExponent - 1) / 2);
     if(ThisTask==0)
-    {
+    {    
        printf("All.SF_THRESH_MinOverDens --> All.OverDensThresh : %e --> %e \n",All.SF_THRESH_MinOverDens,All.OverDensThresh);
        printf("All.SF_THRESH_MinPhysDens_HpCM3 --> All.PhysDensThresh: %e --> %e \n",All.SF_THRESH_MinPhysDens_HpCM3,All.PhysDensThresh);
        printf("All.SF_EOSMinOverDens --> All.EOSOverDensThresh: %e --> %e \n",All.SF_EOSMinOverDens,All.EOSOverDensThresh);
@@ -180,6 +184,7 @@ void set_units_sfr(void)
        printf("All.SF_EOSTempThreshMargin_DEX (lg[egyEOSlim] + DEX) : %e (%e) \n",All.SF_EOSTempThreshMargin_DEX,log10(egyEOSlim) + All.SF_EOSTempThreshMargin_DEX);
     }
 #endif //GALSF_EQS_POLYTROP
+
 #ifdef GALSF_EFFECTIVE_EQS
     double meanweight = 4 / (1 + 3 * HYDROGEN_MASSFRAC);	/* note: assuming NEUTRAL GAS */
     All.EgySpecCold = All.TempClouds / (meanweight * (GAMMA_DEFAULT-1) * U_TO_TEMP_UNITS);
@@ -195,22 +200,32 @@ double return_probability_of_this_forming_bh_from_seed_model(int i)
 {
     double p=0;
 #ifdef BH_SEED_FROM_LOCALGAS
-    if(All.Time < 1.0/(1.0+All.SeedBlackHoleMinRedshift)) /* within the allowed redshift range for forming seeds */
-    if(SphP[i].Density*All.cf_a3inv > All.PhysDensThresh) /* require it be above the SF density threshold */
-    if(P[i].Metallicity[0]/All.SolarAbundances[0] < 0.1) /* and below some metallicity */
-    {
-        double GradRho = evaluate_NH_from_GradRho(P[i].GradRho,PPP[i].Hsml,SphP[i].Density,PPP[i].NumNgb,1,i) * All.UnitDensity_in_cgs * All.UnitLength_in_cm * All.HubbleParam; /* this gives the Sobolev-estimated column density */
-        /* surface dens in g/cm^2; threshold for bound cluster formation in our experiments is ~2 g/cm^2 (10^4 M_sun/pc^2) */
-        if (GradRho > 0.1)
-        {
-            /* now calculate probability of forming a BH seed particle */
-            p = P[i].Mass / All.SeedBlackHolePerUnitMass; /* probability of forming a seed per unit mass [in code units] */
-            if(p > 1.e-4) {p = 1.-exp(-p);}
-            p *= (1-exp(-GradRho/1.0)) * exp(-(P[i].Metallicity[0]/All.SolarAbundances[0])/0.01); /* apply threshold metallicity and density cutoff */
-            /* want to add factors to control this probability in zoom-in runs */
-        }
-    }
+    double Z_threshold_solar = 0.01, surfacedensity_threshold_cgs = 1.0; /* metallicity below which, and density above which, seed BH formation is efficient */
+    /* note surface dens in g/cm^2; threshold for bound cluster formation in our experiments is ~0.2-2 g/cm^2 (10^3 - 10^4 M_sun/pc^2) */
+    if(All.Time > 1/(1+All.SeedBlackHoleMinRedshift)) {return 0;} /* outside allowed redshift */
+    if(SphP[i].Density*All.cf_a3inv < All.PhysDensThresh) {return 0;} /* must be above SF density threshold */
+    double Z_in_solar = P[i].Metallicity[0]/All.SolarAbundances[0], surfacedensity = MIN_REAL_NUMBER;
+    /* now calculate probability of forming a BH seed particle */
+    p = P[i].Mass / All.SeedBlackHolePerUnitMass; /* probability of forming a seed per unit mass [in code units] */
+#ifdef BH_SEED_FROM_LOCALGAS_TOTALMENCCRITERIA
+    double Rcrit = PPP[i].Hsml;
+#if !defined(ADAPTIVE_GRAVSOFT_FORGAS) && !defined(ADAPTIVE_GRAVSOFT_FORALL)
+    Rcrit = All.ForceSoftening[0]; /* search radius is not h, in this case, but the force softening, but this is really not the case we want to study */
 #endif
+#ifdef BH_CALC_DISTANCES
+    if(P[i].min_dist_to_bh < 2.*Rcrit) {return 0;} /* don't allow formation if there is already a sink nearby, akin to SF sink rules */
+#endif
+    surfacedensity = P[i].MencInRcrit / (M_PI*Rcrit*Rcrit)  * All.UnitDensity_in_cgs * All.UnitLength_in_cm * All.HubbleParam * All.cf_a2inv; /* this is the -total- mass density inside the critical kernel radius Rcrit, evaluated within the tree walk */
+    double Z_u = Z_in_solar/Z_threshold_solar, S_u = surfacedensity / surfacedensity_threshold_cgs;
+    if(!isfinite(Z_u) || !isfinite(S_u)) {return 0;}
+    if(S_u < 3.5) {p *= 1 - exp(-S_u*S_u);} // quadratic cutoff at low densities: probability drops as S^(2), saturates at 1
+    p /= 1 + Z_u + 0.5*Z_u*Z_u; // quadratic expansion of exponential cutoff: probability drops as Z^(-2) rather than exp(-Z), saturates at 1
+#else
+    surfacedensity = evaluate_NH_from_GradRho(P[i].GradRho,PPP[i].Hsml,SphP[i].Density,PPP[i].NumNgb,1,i) * All.UnitDensity_in_cgs * All.UnitLength_in_cm * All.HubbleParam; /* this gives the Sobolev-estimated column density of -gas- alone */
+    if(surfacedensity>0.1) {p *= (1-exp(-surfacedensity/surfacedensity_threshold_cgs)) * exp(-Z_in_solar/Z_threshold_solar);} /* apply threshold metallicity and density cutoff */
+#endif
+#endif
+    if(p > 12.) {p=1;} else {if(p > 1.e-4) {p=1-exp(-p);}}
     return p;
 }
 
@@ -223,10 +238,11 @@ double get_starformation_rate(int i)
     int flag;
 #ifdef GALSF_EFFECTIVE_EQS
     double factorEVP, egyhot, ne, tcool, x, cloudmass;
-#endif //GALSF_EFFECTIVE_EQS
+#endif
+
 #ifdef GALSF_SUBGRID_WINDS
     if(SphP[i].DelayTime > 0) return 0;
-#endif //GALSF_SUBGRID_WINDS
+#endif
     
 #ifdef GALSF_EQS_POLYTROP 
     /* Conditions for particle to fulfill star formation criteria:
@@ -254,11 +270,6 @@ double get_starformation_rate(int i)
 #endif //GALSF_EQS_POLYTROP
 
 
-
-#ifdef BH_WIND_SPAWN
-    if(P[i].ID == All.AGNWindID) return 0;
-#endif
-
     flag = 1;			/* default is normal cooling */
     if(SphP[i].Density*All.cf_a3inv >= All.PhysDensThresh) {flag = 0;}
 #if (GALSF_SFR_VIRIAL_SF_CRITERION>=3)
@@ -276,11 +287,10 @@ double get_starformation_rate(int i)
     tsfr = sqrt(All.PhysDensThresh / (SphP[i].Density * All.cf_a3inv)) * All.MaxSfrTimescale;
     if(tsfr<=0) return 0;
     
-    
 #if !defined(GALSF_EFFECTIVE_EQS) && !defined(GALSF_EQS_POLYTROP)
     /* 'normal' sfr from density law above */
     rateOfSF = P[i].Mass / tsfr;
-#endif 
+#endif
 
 #ifdef GALSF_EFFECTIVE_EQS
     factorEVP = pow(SphP[i].Density * All.cf_a3inv / All.PhysDensThresh, -0.8) * All.FactorEVP;
@@ -294,7 +304,6 @@ double get_starformation_rate(int i)
     
     update_internalenergy_for_galsf_effective_eos(i,tcool,tsfr,x,rateOfSF); // updates entropies for the effective equation-of-state //
 #endif // GALSF_EFFECTIVE_EQS
-    
 
 #ifdef GALSF_EQS_POLYTROP
     /* get the pressure */
@@ -310,12 +319,8 @@ double get_starformation_rate(int i)
     /* Now we correct units to be consistent be
      * dtime in parent function */
     rateOfSF *= All.UnitTime_in_s/All.HubbleParam;
-    //if (P[i].ID == 187701)
-    //{
-    //    printf("calc rate: ID=%lld rate= %e Mass=%e pressure=%e\n",P[i].ID,rateOfSF,P[i].Mass,pressure     );
-    //}
-    //Note: we are actually doing the cooling for the particle
 #endif //GALSF_EQS_POLYTROP
+
     
 #ifdef GALSF_SFR_MOLECULAR_CRITERION
     /* Krumholz & Gnedin fitting function for f_H2 as a function of local properties */
@@ -332,16 +337,9 @@ double get_starformation_rate(int i)
 #endif // GALSF_SFR_MOLECULAR_CRITERION
 
     
-#ifdef CHIMES_SFR_MOLECULAR_CRITERION 
-    /* This is similar to GALSF_SFR_MOLECULAR_CRITERION, except that 
-     * the H2 fraction is taken from the CHIMES network. */
-    y = ChimesGasVars[i].abundances[H2] * 2.0; 
-    if (y < 0) 
-      y = 0.0; 
-    if (y > 1) 
-      y = 1.0; 
-    rateOfSF *= y; 
-#endif 
+#ifdef CHIMES_SFR_MOLECULAR_CRITERION
+    rateOfSF *= DMIN(1,DMAX(0,ChimesGasVars[i].abundances[H2] * 2.0)); /* This is similar to GALSF_SFR_MOLECULAR_CRITERION, except that the H2 fraction is taken from the CHIMES network. */
+#endif
     
     
 #ifdef GALSF_SFR_VIRIAL_SF_CRITERION
@@ -366,7 +364,7 @@ double get_starformation_rate(int i)
     double bmag=0; for(k=0;k<3;k++) {bmag+=Get_Particle_BField(i,k)*Get_Particle_BField(i,k);}
     cs_eff = sqrt(cs_eff*cs_eff + bmag/SphP[i].Density);
 #endif
-#if (defined(COOLING) && !defined(COOL_LOWTEMP_THIN_ONLY)) || defined(EOS_GMC_BAROTROPIC) // if we have to deal with optically-thick thermo
+#if (defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE)) || defined(EOS_GMC_BAROTROPIC) // if we have to deal with optically-thick thermo
     double nHcgs = HYDROGEN_MASSFRAC * (SphP[i].Density * All.cf_a3inv * All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam) / PROTONMASS;
     if(nHcgs > 1e13) { cs_eff = DMIN(cs_eff, 2e4/All.UnitVelocity_in_cm_per_s);}  //1.62e5/All.UnitVelocity_in_cm_per_s); // limiter to permit sink formation in simulations that really resolve the opacity limit and bog down when an optically-thick core forms. Modify this if you want to follow first collapse more/less - scale as c_s ~ n^(1/5) 
 #endif
@@ -397,7 +395,7 @@ double get_starformation_rate(int i)
     gsl_vector *eval1 = gsl_vector_alloc (3);
     gsl_eigen_symm_workspace *v = gsl_eigen_symm_alloc (3);
     gsl_eigen_symm(&M.matrix, eval1,  v);
-    for(k=0; k<3; k++) if (gsl_vector_get(eval1,k) >= 0) rateOfSF = 0; // check each eigenvalue
+    if(SphP[i].Density*All.cf_a3inv < 1e4 * All.PhysDensThresh) {for(k=0; k<3; k++) if (gsl_vector_get(eval1,k) >= 0) rateOfSF = 0;} 
     gsl_eigen_symm_free (v);
     gsl_vector_free (eval1);
 #endif
@@ -588,9 +586,6 @@ void star_formation_parent_routine(void)
                 double spin_prefac = All.G * P[i].BH_Mass / C_LIGHT_CODE; // assume initially maximally-spinning BH with random orientation
                 P[i].BH_Specific_AngMom[0]=spin_prefac * bh_sin*cos(bh_phi); P[i].BH_Specific_AngMom[1]=spin_prefac * bh_sin*sin(bh_phi); P[i].BH_Specific_AngMom[2]=spin_prefac * bh_mu;
 #endif
-#ifdef BH_WIND_SPAWN
-                P[i].unspawned_wind_mass = 0;
-#endif
 #ifdef BH_COUNTPROGS
                 P[i].BH_CountProgs = 1;
 #endif
@@ -631,12 +626,15 @@ void star_formation_parent_routine(void)
                 P[i].Type = 5;
                 num_bhformed++;
                 P[i].BH_Mass = All.SeedBlackHoleMass; // if desired to make this appreciable fraction of particle mass, please do so in params file
+#ifdef GRAIN_FLUID
+                P[i].BH_Dust_Mass = 0;
+#endif                
                 TreeReconstructFlag = 1;
 #ifdef BH_GRAVCAPTURE_FIXEDSINKRADIUS
                 P[i].SinkRadius = All.ForceSoftening[5];
 #ifdef SINGLE_STAR_SINK_DYNAMICS
                 double cs = 2e4 / All.UnitVelocity_in_cm_per_s;
-#if (defined(COOLING) && !defined(COOL_LOWTEMP_THIN_ONLY)) || defined(EOS_GMC_BAROTROPIC)
+#if (defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE)) || defined(EOS_GMC_BAROTROPIC)
                 double nHcgs = HYDROGEN_MASSFRAC * (SphP[i].Density * All.cf_a3inv * All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam) / PROTONMASS;
                 if(nHcgs > 1e10) cs *= pow(nHcgs/1e10, 1./5); // if we're getting opacity-limited then we can set a smaller sink radius, since cs ~ n^1/5
 #endif
@@ -665,6 +663,19 @@ void star_formation_parent_routine(void)
 #endif
                 P[i].BH_Mdot = 0;
                 P[i].DensAroundStar = SphP[i].Density;
+
+#ifdef BH_OUTPUT_FORMATION_PROPERTIES //save the at-formation properties of sink particles
+                        MyDouble tempB[3]={0,0,0}; double NH = evaluate_NH_from_GradRho(P[i].GradRho,PPP[i].Hsml,SphP[i].Density,PPP[i].NumNgb,1,i); double dv2_abs = 0; /* calculate local velocity dispersion (including hubble-flow correction) in physical units */
+#ifdef MAGNETIC
+                        tempB[0]=SphP[i].B[0];tempB[1]=SphP[i].B[1];tempB[2]=SphP[i].B[2]; //use particle magnetic field
+#endif
+                        dv2_abs = ((1./2.)*((SphP[i].Gradients.Velocity[1][0]+SphP[i].Gradients.Velocity[0][1])*(SphP[i].Gradients.Velocity[1][0]+SphP[i].Gradients.Velocity[0][1]) // squared norm of the trace-free symmetric [shear] component of the velocity gradient tensor //
+                            + (SphP[i].Gradients.Velocity[2][0]+SphP[i].Gradients.Velocity[0][2])*(SphP[i].Gradients.Velocity[2][0]+SphP[i].Gradients.Velocity[0][2]) + (SphP[i].Gradients.Velocity[2][1]+SphP[i].Gradients.Velocity[1][2])*(SphP[i].Gradients.Velocity[2][1]+SphP[i].Gradients.Velocity[1][2])) +
+                            (2./3.)*((SphP[i].Gradients.Velocity[0][0]*SphP[i].Gradients.Velocity[0][0] + SphP[i].Gradients.Velocity[1][1]*SphP[i].Gradients.Velocity[1][1] + SphP[i].Gradients.Velocity[2][2]*SphP[i].Gradients.Velocity[2][2]) - (SphP[i].Gradients.Velocity[1][1]*SphP[i].Gradients.Velocity[2][2] + SphP[i].Gradients.Velocity[0][0]*SphP[i].Gradients.Velocity[1][1] + SphP[i].Gradients.Velocity[0][0]*SphP[i].Gradients.Velocity[2][2]))) * All.cf_a2inv*All.cf_a2inv;
+                        //Saves at formation sink properties in a table: 0:Time 1:ID 2:Mass 3-5:Position 6-8:Velocity 9-11:Magnetic field 12:Internal energy 13:Density 14:cs_effective 15:particle size 16:local surface density 17:local velocity dispersion 18: distance to closest BH
+                        fprintf(FdBhFormationDetails,"%g %u %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g \n", All.Time, P[i].ID, P[i].Mass, P[i].Pos[0], P[i].Pos[1], P[i].Pos[2],  P[i].Vel[0], P[i].Vel[1],P[i].Vel[2], tempB[0], tempB[1], tempB[2], SphP[i].InternalEnergyPred, SphP[i].Density * All.cf_a3inv, Particle_effective_soundspeed_i(i) * All.cf_afac3, Get_Particle_Size(i) * All.cf_atime, NH, dv2_abs, P[i].min_dist_to_bh );
+#endif
+
 #endif // SINGLE_STAR_SINK_DYNAMICS
                 
 		    } /* closes final generation from original gas particle */
@@ -750,7 +761,7 @@ void star_formation_parent_routine(void)
     
 #if defined(BH_SEED_FROM_LOCALGAS) || defined(SINGLE_STAR_SINK_DYNAMICS)
   MPI_Allreduce(&num_bhformed, &tot_bhformed, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-  if(tot_bhformed > 0)
+  if( (ThisTask==0) && (tot_bhformed > 0) )
   {
       printf("BH/Sink formation: %d gas particles converted into BHs\n",tot_bhformed);
       All.TotBHs += tot_bhformed;
@@ -792,10 +803,6 @@ void star_formation_parent_routine(void)
             fflush(FdSfr); // can flush it, because only occuring on master steps anyways
         } // thistask==0
     }
-
-    // TO: Don't call rearrange_particle_sequence(). This makes the cell array inconsistent with the tree
-    //if(tot_converted+tot_spawned > 0) {rearrange_particle_sequence();}
-
     CPU_Step[CPU_COOLINGSFR] += measure_time();
 } /* end of main sfr_cooling routine!!! */
 
@@ -1003,7 +1010,7 @@ void init_clouds(void)
 #endif
     }
 }
-#endif // GALSF_EFFECTIVE_EQS 
+#endif // GALSF_EFFECTIVE_EQS //
 
 #if defined(GALSF_EQS_POLYTROP)
 /* Routine to initialize quantities needed for the Schaye & Dalla-Vecchia effective equation of state */
@@ -1016,7 +1023,8 @@ void init_eqs_polytrop(void)
 #endif // GALSF_SUBGRID_WINDS
     }
 }
-#endif // GALSF_EQS_POLYTROP 
+#endif // GALSF_EQS_POLYTROP
+
 
 
 #endif // GALSF

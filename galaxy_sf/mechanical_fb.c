@@ -86,7 +86,7 @@ void determine_where_SNe_occur(void)
 #define MASTER_FUNCTION_NAME addFB_evaluate /* name of the 'core' function doing the actual inter-neighbor operations. this MUST be defined somewhere as "int MASTER_FUNCTION_NAME(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist, int loop_iteration)" */
 #define INPUTFUNCTION_NAME particle2in_addFB    /* name of the function which loads the element data needed (for e.g. broadcast to other processors, neighbor search) */
 #define OUTPUTFUNCTION_NAME out2particle_addFB  /* name of the function which takes the data returned from other processors and combines it back to the original elements */
-#define CONDITIONFUNCTION_FOR_EVALUATION if((P[i].Type==3)&&(P[i].TimeBin>=0)) /* function for which elements will be 'active' and allowed to undergo operations. can be a function call, e.g. 'density_is_active(i)', or a direct function call like 'if(P[i].Mass>0)' */
+#define CONDITIONFUNCTION_FOR_EVALUATION if(addFB_evaluate_active_check(i,loop_iteration)) /* function for which elements will be 'active' and allowed to undergo operations. can be a function call, e.g. 'density_is_active(i)', or a direct function call like 'if(P[i].Mass>0)' */
 #include "../system/code_block_xchange_initialize.h" /* pre-define all the ALL_CAPS variables we will use below, so their naming conventions are consistent and they compile together, as well as defining some of the function calls needed */
 
 // define kernel structure (purely for convenience, will hold variables below) //
@@ -212,9 +212,6 @@ int addFB_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                 if(r2<=0) continue; // same particle //
                 double h2j = PPP[j].Hsml * PPP[j].Hsml;
                 if((r2>h2)&&(r2>h2j)) continue; // outside kernel (in both 'directions') //
-#ifdef FIRE1_SNE_COUPLING
-                if(r2>h2) continue; // only search 'one way' for particles seen by the BH
-#endif
                 if(r2 > r2max_phys) continue; // outside long-range cutoff //
                 // calculate kernel quantities //
                 kernel.r = sqrt(r2); if(kernel.r <= 0) continue;
@@ -227,10 +224,6 @@ int addFB_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                 if(V_j<0 || isnan(V_j)) {V_j=0;}
                 double sph_area = fabs(local.V_i*local.V_i*kernel.dwk + V_j*V_j*dwk_j); // effective face area //
                 wk = 0.5 * (1 - 1/sqrt(1 + sph_area / (M_PI*kernel.r*kernel.r))); // corresponding geometric weight //
-#ifdef FIRE1_SNE_COUPLING
-                if(u<1) {kernel_main(u, kernel.hinv3, kernel.hinv4, &kernel.wk, &kernel.dwk, 0);} else {kernel.wk=kernel.dwk=0;}
-                wk = (P[j].Mass/SphP[j].Density) * kernel.wk;
-#endif
                 if((wk <= 0)||(isnan(wk))) continue; // no point in going further, there's no physical weight here
                 double wk_vec[AREA_WEIGHTED_SUM_ELEMENTS] = {0};
                 wk_vec[0] = wk;
@@ -259,9 +252,6 @@ int addFB_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                     double q; q = 0; int i1=2*k+1, i2=i1+1;
                     double q_i1 = fabs(local.Area_weighted_sum[i1]);
                     double q_i2 = fabs(local.Area_weighted_sum[i2]);
-#ifdef FIRE1_SNE_COUPLING
-                    q_i1=q_i2=1;
-#endif
                     if((q_i1>MIN_REAL_NUMBER)&&(q_i2>MIN_REAL_NUMBER))
                     {
                         double rr = q_i2/q_i1;
@@ -709,6 +699,7 @@ void mechanical_fb_calc(int fb_loop_iteration)
     loop_iteration = fb_loop_iteration; /* sets the appropriate feedback type for the calls below */
     #include "../system/code_block_xchange_perform_ops.h" /* this calls the large block of code which actually contains all the loops, MPI/OPENMP/Pthreads parallelization */
     #include "../system/code_block_xchange_perform_ops_demalloc.h" /* this de-allocates the memory for the MPI/OPENMP/Pthreads parallelization block which must appear above */
+    CPU_Step[CPU_SNIIHEATING] += measure_time(); /* collect timings and reset clock for next timing */
 }
 #include "../system/code_block_xchange_finalize.h" /* de-define the relevant variables and macros to avoid compilation errors and memory leaks */
 
