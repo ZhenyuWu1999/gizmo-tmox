@@ -27,8 +27,11 @@
 
 #define ASSIGN_ADD_PRESET(x,y,mode) (x+=y)
 #define MINMAX_CHECK(x,xmin,xmax) ((x<xmin)?(xmin=x):((x>xmax)?(xmax=x):(1)))
+#if defined(COOLING)
 #define SHOULD_I_USE_SPH_GRADIENTS(condition_number) ((condition_number > CONDITION_NUMBER_DANGER) ? (1):(0))
-
+#else
+#define SHOULD_I_USE_SPH_GRADIENTS(condition_number) ((condition_number > CONDITION_NUMBER_DANGER) ? (0):(0))
+#endif
 
 
 #if defined(MHD_CONSTRAINED_GRADIENT)
@@ -41,7 +44,7 @@
 #define NUMBER_OF_GRADIENT_ITERATIONS 1
 #endif
 
-#if defined(RT_EVOLVE_EDDINGTON_TENSOR) && !defined(RT_EVOLVE_NGAMMA)
+#if defined(RT_COMPGRAD_EDDINGTON_TENSOR) && !defined(RT_EVOLVE_ENERGY)
 #define E_gamma_Pred E_gamma
 #endif
 
@@ -57,6 +60,22 @@ extern pthread_mutex_t mutex_partnodedrift;
 #endif
 
 #define NV_MYSIGN(x) (( x > 0 ) - ( x < 0 ))
+
+void *GasGrad_evaluate_primary(void *p, int gradient_iteration);
+void *GasGrad_evaluate_secondary(void *p, int gradient_iteration);
+
+
+/* function that tells us whether a given element should be active for gradient calculation*/
+int GasGrad_isactive(int i)
+{
+    if(P[i].Type != 0) return 0;
+    if(P[i].Mass <= 0) return 0;
+    if(SphP[i].Density <= 0 || PPP[i].Hsml <= 0) return 0;
+#if defined(GALSF_SUBGRID_WINDS) && !defined(TURB_DIFF_DYNAMIC)
+    if(SphP[j].DelayTime > 0) return 0;
+#endif
+    return 1;
+}
 
 /* define a common 'gradients' structure to hold
  everything we're going to take derivatives of */
@@ -74,7 +93,7 @@ struct Quantities_for_Gradients
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
     MyDouble Metallicity[NUM_METAL_SPECIES];
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
     MyFloat E_gamma[N_RT_FREQ_BINS];
     MyFloat E_gamma_ET[N_RT_FREQ_BINS][6];
 #endif
@@ -83,6 +102,9 @@ struct Quantities_for_Gradients
 #endif
 #ifdef DOGRAD_SOUNDSPEED
     MyDouble SoundSpeed;
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    MyDouble Velocity_bar[3];
 #endif
 };
 
@@ -96,7 +118,7 @@ struct GasGraddata_in
     MyDouble Pos[3];
     MyFloat Mass;
     MyFloat Hsml;
-    int Timestep;
+    integertime Timestep;
 #ifdef MHD_CONSTRAINED_GRADIENT
     MyFloat NV_T[3][3];
     MyFloat BGrad[3][3];
@@ -109,6 +131,13 @@ struct GasGraddata_in
     MyFloat NV_DivVel;
 #endif
     struct Quantities_for_Gradients GQuant;
+
+#ifdef TURB_DIFF_DYNAMIC
+    MyDouble Norm_hat;
+#ifdef GALSF_SUBGRID_WINDS
+    MyFloat DelayTime;
+#endif
+#endif
 }
 *GasGradDataIn, *GasGradDataGet;
 
@@ -145,6 +174,9 @@ struct GasGraddata_out
     struct Quantities_for_Gradients Maxima;
     struct Quantities_for_Gradients Minima;
     MyFloat MaxDistance;
+#ifdef TURB_DIFF_DYNAMIC
+    MyDouble Velocity_hat[3];
+#endif
 }
 *GasGradDataResult, *GasGradDataOut;
 
@@ -191,8 +223,11 @@ static struct temporary_data_topass
     MyDouble PhiGrad[3];
 #endif
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
     MyFloat Gradients_E_gamma[N_RT_FREQ_BINS][3];
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+    MyDouble GradVelocity_bar[3][3];
 #endif
 }
 *GasGradDataPasser;
@@ -213,6 +248,14 @@ static inline void particle2in_GasGrad(struct GasGraddata_in *in, int i, int gra
     in->Hsml = PPP[i].Hsml;
     in->Mass = P[i].Mass;
     if(in->Mass < 0) {in->Mass = 0;}
+
+#ifdef TURB_DIFF_DYNAMIC
+    in->Norm_hat = SphP[i].Norm_hat;
+#ifdef GALSF_SUBGRID_WINDS
+    in->DelayTime = SphP[i].DelayTime;
+#endif
+#endif
+
     if(SHOULD_I_USE_SPH_GRADIENTS(SphP[i].ConditionNumber)) {in->Mass *= -1;}
     in->Timestep = (P[i].TimeBin ? (((integertime) 1) << P[i].TimeBin) : 0);
 #ifdef MHD_CONSTRAINED_GRADIENT
@@ -247,6 +290,11 @@ static inline void particle2in_GasGrad(struct GasGraddata_in *in, int i, int gra
         in->GQuant.Pressure = SphP[i].Pressure;
         for(k = 0; k < 3; k++)
             in->GQuant.Velocity[k] = SphP[i].VelPred[k];
+#ifdef TURB_DIFF_DYNAMIC
+        for (k = 0; k < 3; k++) {
+            in->GQuant.Velocity_bar[k] = SphP[i].Velocity_bar[k];
+        }
+#endif
 #ifdef MAGNETIC
         for(k = 0; k < 3; k++)
             in->GQuant.B[k] = Get_Particle_BField(i,k);
@@ -258,7 +306,7 @@ static inline void particle2in_GasGrad(struct GasGraddata_in *in, int i, int gra
         for(k = 0; k < NUM_METAL_SPECIES; k++)
             in->GQuant.Metallicity[k] = P[i].Metallicity[k];
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
         for(k = 0; k < N_RT_FREQ_BINS; k++) 
         {
         	in->GQuant.E_gamma[k] = SphP[i].E_gamma_Pred[k];
@@ -316,6 +364,18 @@ static inline void out2particle_GasGrad(struct GasGraddata_out *out, int i, int 
     {
         int j,k;
         MAX_ADD(GasGradDataPasser[i].MaxDistance,out->MaxDistance,mode);
+#ifdef TURB_DIFF_DYNAMIC
+        for (j = 0; j < 3; j++) {
+            MAX_ADD(GasGradDataPasser[i].Maxima.Velocity_bar[j], out->Maxima.Velocity_bar[j], mode);
+            MIN_ADD(GasGradDataPasser[i].Minima.Velocity_bar[j], out->Minima.Velocity_bar[j], mode);
+
+            ASSIGN_ADD_PRESET(SphP[i].Velocity_hat[j], out->Velocity_hat[j], mode);
+
+            for (k = 0; k < 3; k++) {
+                ASSIGN_ADD_PRESET(GasGradDataPasser[i].GradVelocity_bar[j][k], out->Gradients[k].Velocity_bar[j], mode);
+            }
+        }
+#endif
         
 #if defined(KERNEL_CRK_FACES)
         ASSIGN_ADD_PRESET(GasGradDataPasser[i].m0,out->m0,mode);
@@ -428,7 +488,7 @@ static inline void out2particle_GasGrad(struct GasGraddata_out *out, int i, int 
         }
 #endif
 
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
         for(j=0;j<N_RT_FREQ_BINS;j++)
         {
             MAX_ADD(GasGradDataPasser[i].Maxima.E_gamma[j],out->Maxima.E_gamma[j],mode);
@@ -462,29 +522,27 @@ static inline void out2particle_GasGrad(struct GasGraddata_out *out, int i, int 
 
 
 
-void local_slopelimiter(double *grad, double valmax, double valmin, double alim, double h, double shoot_tol)
+void local_slopelimiter(double *grad, double valmax, double valmin, double alim, double h, double shoot_tol, int pos_preserve, double d_max, double val_cen)
 {
     int k;
     double d_abs = 0.0;
     for(k=0;k<3;k++) {d_abs += grad[k]*grad[k];}
     if(d_abs > 0)
     {
-        double cfac = 1 / (alim * h * sqrt(d_abs));
-        double fabs_max = fabs(valmax);
-        double fabs_min = fabs(valmin);
-        double abs_min = DMIN(fabs_max,fabs_min);
-        if(shoot_tol > 0)
+        d_abs=sqrt(d_abs); double cfac = 1 / (alim * h * d_abs); /* inverse change over distance for limiter */
+        double fabs_max = fabs(valmax), fabs_min = fabs(valmin), abs_max=fabs_max, abs_min=fabs_min, f_corr_overshoot;
+        if(abs_max<abs_min) {abs_max=fabs_min; abs_min=fabs_max;} /* get largest positive/negative deviations, determine smaller in absolute value */
+        f_corr_overshoot = DMIN(abs_min + shoot_tol*abs_max, abs_max); /* = abs_min for shoot_tol = 0; don't let gradient deviate by more than this in size, slightly larger if 'shoot_tol' allows some overshoot tolerance */
+        cfac *= f_corr_overshoot; /* multiply by the correction factor of interest */
+        if(pos_preserve == 1) /* demand that the limited slope be strictly positivity-preserving over the maximal range to any neighbors */
         {
-            double abs_max = DMAX(fabs_max,fabs_min);
-            cfac *= DMIN(abs_min + shoot_tol*abs_max, abs_max);
-        } else {
-            cfac *= abs_min;
+            double fmin = DMIN(val_cen, DMAX(0, DMAX(MIN_REAL_NUMBER*val_cen, DMIN(0.5*(val_cen+valmin), val_cen-f_corr_overshoot)))); /* minimum value: smaller of overshoot target or half positive-definite value, but cannot go negative in larger range */
+            cfac = DMIN( (((val_cen-fmin) / d_max) / d_abs) , cfac ); /* use more conservative limiter, of cfac above or this, over longer range d_max, to restrict here */
         }
-        if(cfac < 1) {for(k=0;k<3;k++) {grad[k] *= cfac;}}
+        if(cfac < 1) {for(k=0;k<3;k++) {grad[k] *= cfac;}} /* scalar gradient correction */
     }
 }
 
-void construct_gradient(double *grad, int i);
 
 void construct_gradient(double *grad, int i)
 {
@@ -506,27 +564,25 @@ void construct_gradient(double *grad, int i)
 
 void hydro_gradient_calc(void)
 {
-    int i, j, k, k1, ngrp, ndone, ndone_flag;
-    int recvTask, place;
+    CPU_Step[CPU_DENSMISC] += measure_time(); double t0 = my_second();
+    int i, j, k, k1, ndone, ndone_flag, recvTask, place, save_NextParticle;
     double timeall = 0, timecomp1 = 0, timecomp2 = 0, timecommsumm1 = 0, timecommsumm2 = 0, timewait1 = 0, timewait2 = 0;
-    double timecomp, timecomm, timewait, tstart, tend, t0, t1;
-    int save_NextParticle;
+    double timecomp, timecomm, timewait, tstart, tend, t1;
     long long n_exported = 0;
 #ifdef SPHAV_CD10_VISCOSITY_SWITCH
     double NV_dt,NV_dummy,NV_limiter,NV_A,divVel_physical,h_eff,alphaloc,cs_nv;
 #endif
-    
+#ifdef TURB_DIFF_DYNAMIC
+    double smoothInv = 1.0 / All.TurbDynamicDiffSmoothing;
+#endif
+ 
     /* allocate buffers to arrange communication */
     long long NTaskTimesNumPart;
     GasGradDataPasser = (struct temporary_data_topass *) mymalloc("GasGradDataPasser",N_gas * sizeof(struct temporary_data_topass));
-    NTaskTimesNumPart = maxThreads * NumPart;
-    size_t MyBufferSize = All.BufferSize;
+    NTaskTimesNumPart = maxThreads * NumPart; size_t MyBufferSize = All.BufferSize;
     All.BunchSize = (int) ((MyBufferSize * 1024 * 1024) / (sizeof(struct data_index) + sizeof(struct data_nodelist) +
-                                                             sizeof(struct GasGraddata_in) +
-                                                             sizeof(struct GasGraddata_out) +
+                                                             sizeof(struct GasGraddata_in) + sizeof(struct GasGraddata_out) +
                                                              sizemax(sizeof(struct GasGraddata_in),sizeof(struct GasGraddata_out))));
-    CPU_Step[CPU_DENSMISC] += measure_time();
-    t0 = my_second();
     Ngblist = (int *) mymalloc("Ngblist", NTaskTimesNumPart * sizeof(int));
     DataIndexTable = (struct data_index *) mymalloc("DataIndexTable", All.BunchSize * sizeof(struct data_index));
     DataNodeList = (struct data_nodelist *) mymalloc("DataNodeList", All.BunchSize * sizeof(struct data_nodelist));
@@ -548,6 +604,14 @@ void hydro_gradient_calc(void)
             SphP[i].alpha_limiter = 0;
 #endif
 #endif
+#ifdef TURB_DIFF_DYNAMIC
+            /* NEED Velocity_bar CORRECT HERE */
+            for (k = 0; k < 3; k++) {
+                SphP[i].Velocity_bar[k] *= All.TurbDynamicDiffSmoothing;
+                SphP[i].Velocity_hat[k] = SphP[i].Velocity_bar[k] * smoothInv;
+            }
+#endif
+
             /* and zero out the gradients structure itself */
             for(k=0;k<3;k++)
             {
@@ -573,7 +637,7 @@ void hydro_gradient_calc(void)
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
                 for(k2=0;k2<NUM_METAL_SPECIES;k2++) {SphP[i].Gradients.Metallicity[k2][k] = 0;}
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
                 for(k2=0;k2<N_RT_FREQ_BINS;k2++) {SphP[i].Gradients.E_gamma_ET[k2][k] = 0;}
 #endif
             }
@@ -601,37 +665,13 @@ void hydro_gradient_calc(void)
         NextParticle = FirstActiveParticle;	/* begin with this index */
         do
         {
-            
-            BufferFullFlag = 0;
-            Nexport = 0;
-            save_NextParticle = NextParticle;
-            
-            for(j = 0; j < NTask; j++)
-            {
-                Send_count[j] = 0;
-                Exportflag[j] = -1;
-            }
-            
-            /* do local particles and prepare export list */
-            tstart = my_second();
-            
+            BufferFullFlag = 0; Nexport = 0; save_NextParticle = NextParticle; tstart = my_second();
+            for(j = 0; j < NTask; j++) {Send_count[j] = 0; Exportflag[j] = -1;} /* do local particles and prepare export list */
 #ifdef PTHREADS_NUM_THREADS
-            pthread_t mythreads[PTHREADS_NUM_THREADS - 1];
-            int threadid[PTHREADS_NUM_THREADS - 1];
-            pthread_attr_t attr;
-            
-            pthread_attr_init(&attr);
-            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
-            pthread_mutex_init(&mutex_nexport, NULL);
-            pthread_mutex_init(&mutex_partnodedrift, NULL);
-            
-            TimerFlag = 0;
-            
-            for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++)
-            {
-                threadid[j] = j + 1;
-                pthread_create(&mythreads[j], &attr, GasGrad_evaluate_primary, &threadid[j]);
-            }
+            pthread_t mythreads[PTHREADS_NUM_THREADS - 1]; int threadid[PTHREADS_NUM_THREADS - 1]; pthread_attr_t attr;
+            pthread_attr_init(&attr); pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
+            pthread_mutex_init(&mutex_nexport, NULL); pthread_mutex_init(&mutex_partnodedrift, NULL);
+            TimerFlag = 0; for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++) {threadid[j] = j + 1; pthread_create(&mythreads[j], &attr, GasGrad_evaluate_primary, &threadid[j]);}
 #endif
 #ifdef _OPENMP
 #pragma omp parallel
@@ -644,220 +684,170 @@ void hydro_gradient_calc(void)
 #endif
                 GasGrad_evaluate_primary(&mainthreadid, gradient_iteration);	/* do local particles and prepare export list */
             }
-            
 #ifdef PTHREADS_NUM_THREADS
-            for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++)
-                pthread_join(mythreads[j], NULL);
+            for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++) {pthread_join(mythreads[j], NULL);}
 #endif
+            tend = my_second(); timecomp1 += timediff(tstart, tend);
             
-            
-            tend = my_second();
-            timecomp1 += timediff(tstart, tend);
-            
-            if(BufferFullFlag)
+            if(BufferFullFlag) /* we've filled the buffer or reached the end of the list, prepare for communications */
             {
-                int last_nextparticle = NextParticle;
-                
-                NextParticle = save_NextParticle;
-                
+                int last_nextparticle = NextParticle; NextParticle = save_NextParticle; /* figure out where we are */
                 while(NextParticle >= 0)
                 {
-                    if(NextParticle == last_nextparticle)
-                        break;
-                    
-                    if(ProcessedFlag[NextParticle] != 1)
-                        break;
-                    
-                    ProcessedFlag[NextParticle] = 2;
-                    
-                    NextParticle = NextActiveParticle[NextParticle];
+                    if(NextParticle == last_nextparticle) {break;}
+                    if(ProcessedFlag[NextParticle] != 1) {break;}
+                    ProcessedFlag[NextParticle] = 2; NextParticle = NextActiveParticle[NextParticle];
                 }
+                if(NextParticle == save_NextParticle) {endrun(113308);} /* in this case, the buffer is too small to process even a single particle */
                 
-                if(NextParticle == save_NextParticle)
-                {
-                    /* in this case, the buffer is too small to process even a single particle */
-                    endrun(113308);
-                }
-                
-                int new_export = 0;
-                
+                int new_export = 0; /* actually calculate exports [so we can tell other tasks] */
                 for(j = 0, k = 0; j < Nexport; j++)
+                {
                     if(ProcessedFlag[DataIndexTable[j].Index] != 2)
                     {
-                        if(k < j + 1)
-                            k = j + 1;
-                        
+                        if(k < j + 1) {k = j + 1;}
                         for(; k < Nexport; k++)
                             if(ProcessedFlag[DataIndexTable[k].Index] == 2)
                             {
                                 int old_index = DataIndexTable[j].Index;
-                                
-                                DataIndexTable[j] = DataIndexTable[k];
-                                DataNodeList[j] = DataNodeList[k];
-                                DataIndexTable[j].IndexGet = j;
-                                new_export++;
-                                
-                                DataIndexTable[k].Index = old_index;
-                                k++;
+                                DataIndexTable[j] = DataIndexTable[k]; DataNodeList[j] = DataNodeList[k]; DataIndexTable[j].IndexGet = j; new_export++;
+                                DataIndexTable[k].Index = old_index; k++;
                                 break;
                             }
                     }
-                    else
-                        new_export++;
-                
-                Nexport = new_export;
-                
-            }
-            
-            n_exported += Nexport;
-            
-            for(j = 0; j < NTask; j++)
-                Send_count[j] = 0;
-            for(j = 0; j < Nexport; j++)
-                Send_count[DataIndexTable[j].Task]++;
-            
-            MYSORT_DATAINDEX(DataIndexTable, Nexport, sizeof(struct data_index), data_index_compare);
-            
-            tstart = my_second();
-            
-            MPI_Alltoall(Send_count, 1, MPI_INT, Recv_count, 1, MPI_INT, MPI_COMM_WORLD);
-            
-            tend = my_second();
-            timewait1 += timediff(tstart, tend);
-            
-            for(j = 0, Nimport = 0, Recv_offset[0] = 0, Send_offset[0] = 0; j < NTask; j++)
-            {
-                Nimport += Recv_count[j];
-                
-                if(j > 0)
-                {
-                    Send_offset[j] = Send_offset[j - 1] + Send_count[j - 1];
-                    Recv_offset[j] = Recv_offset[j - 1] + Recv_count[j - 1];
+                    else {new_export++;}
                 }
+                Nexport = new_export; /* counting exports... */
             }
+            n_exported += Nexport;
+            for(j = 0; j < NTask; j++) {Send_count[j] = 0;}
+            for(j = 0; j < Nexport; j++) {Send_count[DataIndexTable[j].Task]++;}
+            MYSORT_DATAINDEX(DataIndexTable, Nexport, sizeof(struct data_index), data_index_compare); /* construct export count tables */
+            tstart = my_second();
+            MPI_Alltoall(Send_count, 1, MPI_INT, Recv_count, 1, MPI_INT, MPI_COMM_WORLD); /* broadcast import/export counts */
+            tend = my_second(); timewait1 += timediff(tstart, tend);
             
-            GasGradDataGet = (struct GasGraddata_in *) mymalloc("GasGradDataGet", Nimport * sizeof(struct GasGraddata_in));
-            GasGradDataIn = (struct GasGraddata_in *) mymalloc("GasGradDataIn", Nexport * sizeof(struct GasGraddata_in));
-            
-            /* prepare particle data for export */
-            
-            for(j = 0; j < Nexport; j++)
+            for(j = 0, Send_offset[0] = 0; j < NTask; j++) {if(j > 0) {Send_offset[j] = Send_offset[j - 1] + Send_count[j - 1];}} /* calculate export table offsets */
+            GasGradDataIn = (struct GasGraddata_in *) mymalloc("GasGradDataIn", Nexport * sizeof(struct GasGraddata_in)); /* allocate memory for exports */
+            if(gradient_iteration==0) /* allocate memory for exports: here we have a different structure for the different iterations, which makes this especially complicated */
+            {
+                GasGradDataOut = (struct GasGraddata_out *) mymalloc("GasGradDataOut", Nexport * sizeof(struct GasGraddata_out));
+            } else {
+                GasGradDataOut_iter = (struct GasGraddata_out_iter *) mymalloc("GasGradDataOut_iter", Nexport * sizeof(struct GasGraddata_out_iter));
+            }
+            for(j = 0; j < Nexport; j++) /* prepare particle data for export [fill in the structures to be passed] */
             {
                 place = DataIndexTable[j].Index;
                 particle2in_GasGrad(&GasGradDataIn[j], place, gradient_iteration);
-                memcpy(GasGradDataIn[j].NodeList,
-                       DataNodeList[DataIndexTable[j].IndexGet].NodeList, NODELISTLENGTH * sizeof(int));
+                memcpy(GasGradDataIn[j].NodeList,DataNodeList[DataIndexTable[j].IndexGet].NodeList, NODELISTLENGTH * sizeof(int));
             }
             
-            /* exchange particle data */
-            tstart = my_second();
-            for(ngrp = 1; ngrp < (1 << PTask); ngrp++)
+            /* ok now we have to figure out if there is enough memory to handle all the tasks sending us their data, and if not, break it into sub-chunks */
+            int N_chunks_for_import, ngrp_initial, ngrp;
+            for(ngrp_initial = 1; ngrp_initial < (1 << PTask); ngrp_initial += N_chunks_for_import) /* sub-chunking loop opener */
             {
-                recvTask = ThisTask ^ ngrp;
-                
-                if(recvTask < NTask)
-                {
-                    if(Send_count[recvTask] > 0 || Recv_count[recvTask] > 0)
+                N_chunks_for_import = (1 << PTask) - ngrp_initial;
+                do {
+                    int flag = 0, flagall; Nimport = 0;
+                    for(ngrp = ngrp_initial; ngrp < ngrp_initial + N_chunks_for_import; ngrp++)
                     {
-                        /* get the particles */
-                        MPI_Sendrecv(&GasGradDataIn[Send_offset[recvTask]],
-                                     Send_count[recvTask] * sizeof(struct GasGraddata_in), MPI_BYTE,
-                                     recvTask, TAG_GRADLOOP_A,
-                                     &GasGradDataGet[Recv_offset[recvTask]],
-                                     Recv_count[recvTask] * sizeof(struct GasGraddata_in), MPI_BYTE,
-                                     recvTask, TAG_GRADLOOP_A, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                        recvTask = ThisTask ^ ngrp;
+                        if(recvTask < NTask) {if(Recv_count[recvTask] > 0) {Nimport += Recv_count[recvTask];}}
+                    }
+                    size_t space_needed = Nimport * sizeof(struct GasGraddata_in) + Nimport * sizeof(struct GasGraddata_out) + 16384; /* extra bitflag is a padding, to avoid overflows */
+                    if(space_needed > FreeBytes) {flag = 1;}
+                    
+                    MPI_Allreduce(&flag, &flagall, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+                    if(flagall) {N_chunks_for_import /= 2;} else {break;}
+                } while(N_chunks_for_import > 0);
+                if(N_chunks_for_import == 0) {printf("Memory is insufficient for even one import-chunk: N_chunks_for_import=%d  ngrp_initial=%d  Nimport=%ld  FreeBytes=%lld , but we need to allocate=%lld \n",N_chunks_for_import, ngrp_initial, Nimport, (long long)FreeBytes,(long long)(Nimport * sizeof(struct GasGraddata_in) + Nimport * sizeof(struct GasGraddata_out) + 16384)); endrun(9999);}
+                if(ngrp_initial == 1 && N_chunks_for_import != ((1 << PTask) - ngrp_initial)) PRINT_WARNING("Splitting import operation into sub-chunks as we are hitting memory limits (check this isn't imposing large communication cost)");
+                
+                /* now allocated the import and results buffers */
+                GasGradDataGet = (struct GasGraddata_in *) mymalloc("GasGradDataGet", Nimport * sizeof(struct GasGraddata_in));
+                if(gradient_iteration==0)
+                {
+                    GasGradDataResult = (struct GasGraddata_out *) mymalloc("GasGradDataResult", Nimport * sizeof(struct GasGraddata_out));
+                } else {
+                    GasGradDataResult_iter = (struct GasGraddata_out_iter *) mymalloc("GasGradDataResult_iter", Nimport * sizeof(struct GasGraddata_out_iter));
+                }
+                
+
+                tstart = my_second(); Nimport = 0; /* reset because this will be cycled below to calculate the recieve offsets (Recv_offset) */
+                for(ngrp = ngrp_initial; ngrp < ngrp_initial + N_chunks_for_import; ngrp++) /* exchange particle data */
+                {
+                    recvTask = ThisTask ^ ngrp;
+                    if(recvTask < NTask)
+                    {
+                        if(Send_count[recvTask] > 0 || Recv_count[recvTask] > 0) /* get the particles */
+                        {
+                            MPI_Sendrecv(&GasGradDataIn[Send_offset[recvTask]], Send_count[recvTask] * sizeof(struct GasGraddata_in), MPI_BYTE, recvTask, TAG_GRADLOOP_A,
+                                         &GasGradDataGet[Nimport], Recv_count[recvTask] * sizeof(struct GasGraddata_in), MPI_BYTE, recvTask, TAG_GRADLOOP_A,
+                                         MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                            Nimport += Recv_count[recvTask];
+                        }
                     }
                 }
-            }
-            tend = my_second();
-            timecommsumm1 += timediff(tstart, tend);
+                tend = my_second(); timecommsumm1 += timediff(tstart, tend);
             
-            myfree(GasGradDataIn);
-            if(gradient_iteration==0)
-            {
-                GasGradDataResult = (struct GasGraddata_out *) mymalloc("GasGradDataResult", Nimport * sizeof(struct GasGraddata_out));
-                GasGradDataOut = (struct GasGraddata_out *) mymalloc("GasGradDataOut", Nexport * sizeof(struct GasGraddata_out));
-                report_memory_usage(&HighMark_GasGrad, "GRADIENTS_LOOP");
-            } else {
-                GasGradDataResult_iter = (struct GasGraddata_out_iter *) mymalloc("GasGradDataResult_iter", Nimport * sizeof(struct GasGraddata_out_iter));
-                GasGradDataOut_iter = (struct GasGraddata_out_iter *) mymalloc("GasGradDataOut_iter", Nexport * sizeof(struct GasGraddata_out_iter));
-            }
-            
-            /* now do the particles that were sent to us */
-            tstart = my_second();
-            NextJ = 0;
-            
+                
+                
+                /* now do the particles that were sent to us */
+                tstart = my_second(); NextJ = 0;
 #ifdef PTHREADS_NUM_THREADS
-            for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++)
-                pthread_create(&mythreads[j], &attr, GasGrad_evaluate_secondary, &threadid[j]);
+                for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++) {pthread_create(&mythreads[j], &attr, GasGrad_evaluate_secondary, &threadid[j]);}
 #endif
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
-            {
-#ifdef _OPENMP
-                int mainthreadid = omp_get_thread_num();
-#else
-                int mainthreadid = 0;
-#endif
-                GasGrad_evaluate_secondary(&mainthreadid, gradient_iteration);
-            }
-            
-#ifdef PTHREADS_NUM_THREADS
-            for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++)
-                pthread_join(mythreads[j], NULL);
-            
-            pthread_mutex_destroy(&mutex_partnodedrift);
-            pthread_mutex_destroy(&mutex_nexport);
-            pthread_attr_destroy(&attr);
-#endif
-            
-            tend = my_second();
-            timecomp2 += timediff(tstart, tend);
-            
-            if(NextParticle < 0)
-                ndone_flag = 1;
-            else
-                ndone_flag = 0;
-            
-            tstart = my_second();
-            MPI_Allreduce(&ndone_flag, &ndone, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-            tend = my_second();
-            timewait2 += timediff(tstart, tend);
-            
-            /* get the result */
-            tstart = my_second();
-            for(ngrp = 1; ngrp < (1 << PTask); ngrp++)
-            {
-                recvTask = ThisTask ^ ngrp;
-                if(recvTask < NTask)
                 {
-                    if(Send_count[recvTask] > 0 || Recv_count[recvTask] > 0)
+#ifdef _OPENMP
+                    int mainthreadid = omp_get_thread_num();
+#else
+                    int mainthreadid = 0;
+#endif
+                    GasGrad_evaluate_secondary(&mainthreadid, gradient_iteration);
+                }
+#ifdef PTHREADS_NUM_THREADS
+                for(j = 0; j < PTHREADS_NUM_THREADS - 1; j++) {pthread_join(mythreads[j], NULL);}
+                pthread_mutex_destroy(&mutex_partnodedrift);
+                pthread_mutex_destroy(&mutex_nexport);
+                pthread_attr_destroy(&attr);
+#endif
+                tend = my_second(); timecomp2 += timediff(tstart, tend); tstart = my_second();
+                MPI_Barrier(MPI_COMM_WORLD); /* insert MPI Barrier here - will be forced by comms below anyways but this allows for clean timing measurements */
+                tend = my_second(); timewait2 += timediff(tstart, tend);
+                
+                tstart = my_second(); Nimport = 0;
+                for(ngrp = ngrp_initial; ngrp < ngrp_initial + N_chunks_for_import; ngrp++) /* send the results for imported elements back to their host tasks */
+                {
+                    recvTask = ThisTask ^ ngrp;
+                    if(recvTask < NTask)
                     {
-                        /* send the results */
-                        if(gradient_iteration==0)
+                        if(Send_count[recvTask] > 0 || Recv_count[recvTask] > 0)
                         {
-                            MPI_Sendrecv(&GasGradDataResult[Recv_offset[recvTask]],
-                                         Recv_count[recvTask] * sizeof(struct GasGraddata_out),
-                                         MPI_BYTE, recvTask, TAG_GRADLOOP_B,
-                                         &GasGradDataOut[Send_offset[recvTask]],
-                                         Send_count[recvTask] * sizeof(struct GasGraddata_out),
-                                         MPI_BYTE, recvTask, TAG_GRADLOOP_B, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                        } else {
-                            MPI_Sendrecv(&GasGradDataResult_iter[Recv_offset[recvTask]],
-                                         Recv_count[recvTask] * sizeof(struct GasGraddata_out_iter),
-                                         MPI_BYTE, recvTask, TAG_GRADLOOP_C,
-                                         &GasGradDataOut_iter[Send_offset[recvTask]],
-                                         Send_count[recvTask] * sizeof(struct GasGraddata_out_iter),
-                                         MPI_BYTE, recvTask, TAG_GRADLOOP_C, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                            if(gradient_iteration==0) /* send the results */
+                            {
+                                MPI_Sendrecv(&GasGradDataResult[Nimport], Recv_count[recvTask] * sizeof(struct GasGraddata_out), MPI_BYTE, recvTask, TAG_GRADLOOP_B,
+                                             &GasGradDataOut[Send_offset[recvTask]], Send_count[recvTask] * sizeof(struct GasGraddata_out), MPI_BYTE, recvTask, TAG_GRADLOOP_B,
+                                             MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                            } else {
+                                MPI_Sendrecv(&GasGradDataResult_iter[Nimport], Recv_count[recvTask] * sizeof(struct GasGraddata_out_iter), MPI_BYTE, recvTask, TAG_GRADLOOP_C,
+                                             &GasGradDataOut_iter[Send_offset[recvTask]], Send_count[recvTask] * sizeof(struct GasGraddata_out_iter), MPI_BYTE, recvTask, TAG_GRADLOOP_C,
+                                             MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                            }
+                            Nimport += Recv_count[recvTask];
                         }
                     }
                 }
-            }
-            tend = my_second();
-            timecommsumm2 += timediff(tstart, tend);
-            
-            /* add the result to the local particles */
+                tend = my_second(); timecommsumm2 += timediff(tstart, tend);
+                if(gradient_iteration==0) {myfree(GasGradDataResult);} else {myfree(GasGradDataResult_iter);} /* free the structures used to send data back to tasks, its sent */
+                myfree(GasGradDataGet); /* free the structures used to send data back to tasks, its sent */
+                
+            } /* close the sub-chunking loop: for(ngrp_initial = 1; ngrp_initial < (1 << PTask); ngrp_initial += N_chunks_for_import) */
+
+
+            /* we have all our results back from the elements we exported: add the result to the local elements */
             tstart = my_second();
             for(j = 0; j < Nexport; j++)
             {
@@ -869,17 +859,14 @@ void hydro_gradient_calc(void)
                     out2particle_GasGrad_iter(&GasGradDataOut_iter[j], place, 1, gradient_iteration);
                 }
             }
-            tend = my_second();
-            timecomp1 += timediff(tstart, tend);
-            if(gradient_iteration==0)
-            {
-                myfree(GasGradDataOut);
-                myfree(GasGradDataResult);
-            } else {
-                myfree(GasGradDataOut_iter);
-                myfree(GasGradDataResult_iter);
-            }
-            myfree(GasGradDataGet);
+            tend = my_second(); timecomp1 += timediff(tstart, tend);
+            if(gradient_iteration==0) {myfree(GasGradDataOut);} else {myfree(GasGradDataOut_iter);} /* free the structures used to receive results, weve used it */
+            myfree(GasGradDataIn); /* free the structures used to prepare our initial export data, we're done here! */
+
+            if(NextParticle < 0) {ndone_flag = 1;} else {ndone_flag = 0;} /* figure out if we are done with the particular active set here */
+            tstart = my_second();
+            MPI_Allreduce(&ndone_flag, &ndone, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD); /* call an allreduce to figure out if all tasks are also done here, otherwise we need to iterate */
+            tend = my_second(); timewait2 += timediff(tstart, tend);
         }
         while(ndone < NTask);
         
@@ -999,9 +986,7 @@ void hydro_gradient_calc(void)
                                 }
                                 /* slope-limit the corrected gradients again, but with a more tolerant slope-limiter */
 #if (MHD_CONSTRAINED_GRADIENT <= 1)
-                                local_slopelimiter(SphP[i].Gradients.B[k],
-                                                   GasGradDataPasser[i].Maxima.B[k],GasGradDataPasser[i].Minima.B[k],
-                                                   0.25, PPP[i].Hsml, 0.25);
+                                local_slopelimiter(SphP[i].Gradients.B[k],GasGradDataPasser[i].Maxima.B[k],GasGradDataPasser[i].Minima.B[k],0.25, PPP[i].Hsml, 0.25, 0, 0, 0);
 #endif
                             }
                         } // closes j_gloop loop
@@ -1013,7 +998,7 @@ void hydro_gradient_calc(void)
                 for(k=0;k<3;k++) {SphP[i].Gradients.Phi[k] = GasGradDataPasser[i].PhiGrad[k];}
                 /* build and limit the gradient */
                 construct_gradient(SphP[i].Gradients.Phi,i);
-                local_slopelimiter(SphP[i].Gradients.Phi,GasGradDataPasser[i].Maxima.Phi,GasGradDataPasser[i].Minima.Phi,a_limiter,PPP[i].Hsml,0.0);
+                local_slopelimiter(SphP[i].Gradients.Phi,GasGradDataPasser[i].Maxima.Phi,GasGradDataPasser[i].Minima.Phi,a_limiter,PPP[i].Hsml,0.0, 0, 0, 0);
 #endif
             } // closes Ptype == 0 check
 #endif
@@ -1032,6 +1017,11 @@ void hydro_gradient_calc(void)
             construct_gradient(SphP[i].Gradients.Density,i);
             construct_gradient(SphP[i].Gradients.Pressure,i);
             for(k=0;k<3;k++) {construct_gradient(SphP[i].Gradients.Velocity[k],i);}
+#ifdef TURB_DIFF_DYNAMIC
+            for (k = 0; k < 3; k++) {
+                construct_gradient(GasGradDataPasser[i].GradVelocity_bar[k], i);
+            }
+#endif
 #ifdef DOGRAD_INTERNAL_ENERGY
             construct_gradient(SphP[i].Gradients.InternalEnergy,i);
 #endif
@@ -1049,14 +1039,14 @@ void hydro_gradient_calc(void)
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
             for(k=0;k<NUM_METAL_SPECIES;k++) {construct_gradient(SphP[i].Gradients.Metallicity[k],i);}
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
             for(k=0;k<N_RT_FREQ_BINS;k++) {construct_gradient(GasGradDataPasser[i].Gradients_E_gamma[k],i);}
 #endif
             
             /* now the gradients are calculated: below are simply useful operations on the results */
 #ifdef DO_DENSITY_AROUND_STAR_PARTICLES
             /* this is here because for the models of BH growth and self-shielding of stars, we
-             need to calculate GradRho: we don't bother doing it in density.c if we're already calculating it here! */
+             need to calculate GradRho: we don't bother doing it in density.c if we're already calculating it here! but note, this is the -un-limited- gradient here */
             for(k=0;k<3;k++) {P[i].GradRho[k] = SphP[i].Gradients.Density[k];}
 #endif
             
@@ -1280,7 +1270,7 @@ void hydro_gradient_calc(void)
 		        double mean_molecular_weight = mu_meanwt;
 #else
 		        double mean_molecular_weight = 2.38; // molecular H2, +He with solar mass fractions and metals
-		        double temperature = GAMMA_MINUS1 / BOLTZMANN * (SphP[i].InternalEnergy*All.UnitPressure_in_cgs/All.UnitDensity_in_cgs) * (mean_molecular_weight*PROTONMASS);
+                double temperature = mean_molecular_weight * (1.4-1.) * U_TO_TEMP_UNITS * SphP[i].InternalEnergy; // assume molecular eos with gamma=1.4
 #endif
 		        // define some variables we need below //
 		        double zeta_cr = 1.0e-17; // cosmic ray ionization rate (fixed as constant for non-CR runs)
@@ -1344,7 +1334,7 @@ void hydro_gradient_calc(void)
                 double nu_e = nu_ei + 6.21e-9*pow(temperature/100.,0.65)/m_neutral; // Pinto & Galli 2008 for latter (e-neutral)
                 double nu_i = (xe/xi)*nu_ei + 1.57e-9/(m_neutral+m_ion); // // Pandey & Wardle 2008 for former (e-ion), Pinto & Galli 2008 for latter (i-neutral)
                 // use the cross sections to determine the hall parameters and conductivities //
-                double beta_prefac = ELECTRONCHARGE * B_Gauss / (PROTONMASS * C * n_eff);
+                double beta_prefac = ELECTRONCHARGE * B_Gauss / (PROTONMASS * C_LIGHT * n_eff);
                 double beta_i = beta_prefac / (m_ion * nu_i); // standard beta factors (Hall parameters) 
                 double beta_e = beta_prefac / (ELECTRONMASS/PROTONMASS * nu_e);
                 double beta_g = beta_prefac / (m_grain * nu_g) * Z_grain;
@@ -1353,7 +1343,7 @@ void hydro_gradient_calc(void)
                 double sigma_H = -xe*be_inv + xi*bi_inv - xg*Z_grain*bg_inv; // hall conductivity
                 double sigma_P = xe*beta_e*be_inv + xi*beta_i*bi_inv + xg*Z_grain*beta_g*bg_inv; // pedersen conductivity
                 // now we can finally calculate the diffusivities // 
-                double eta_prefac = B_Gauss * C / (4 * M_PI * ELECTRONCHARGE * n_eff );
+                double eta_prefac = B_Gauss * C_LIGHT / (4 * M_PI * ELECTRONCHARGE * n_eff );
                 double eta_O = eta_prefac / sigma_O;
                 double sigma_perp2 = sigma_H*sigma_H + sigma_P*sigma_P;
                 double eta_H = eta_prefac * sigma_H / sigma_perp2;
@@ -1370,22 +1360,50 @@ void hydro_gradient_calc(void)
 #endif
             
             
+#ifdef RADTRANSFER
+            {
+                int k_freq;
+                for(k_freq = 0; k_freq < N_RT_FREQ_BINS; k_freq++)
+                {
+                    /* calculate the opacity */
+                    SphP[i].Kappa_RT[k_freq] = rt_kappa(i, k_freq); // physical units //
+#if defined(RT_FLUXLIMITER) && defined(RT_COMPGRAD_EDDINGTON_TENSOR)
+                    /* compute the flux-limiter for radiation transport: also convenient here to compute the relevant opacities for all particles */
+                    double lambda = 1;
+                    if(SphP[i].E_gamma_Pred[k_freq] > 0)
+                    {
+                        /* 1/gradient length scale of grad.Prad */
+                        double R_ET = sqrt(SphP[i].Gradients.E_gamma_ET[k_freq][0] * SphP[i].Gradients.E_gamma_ET[k_freq][0] +
+                                           SphP[i].Gradients.E_gamma_ET[k_freq][1] * SphP[i].Gradients.E_gamma_ET[k_freq][1] +
+                                           SphP[i].Gradients.E_gamma_ET[k_freq][2] * SphP[i].Gradients.E_gamma_ET[k_freq][2]) / (1.e-37 + SphP[i].E_gamma_Pred[k_freq] * SphP[i].Density/(1.e-37+P[i].Mass));
+                        R_ET = 3.*DMAX(R_ET , 1.e-6/Get_Particle_Size(i)) / (1.e-55 + All.cf_atime*SphP[i].Kappa_RT[k_freq]*(SphP[i].Density*All.cf_a3inv)); // limit to be > 0, divide by kappa-rho to get desired dimensionless ratio
+                        lambda = DMIN(1., DMAX( 3.*(2. + R_ET) / (6. + 3.*R_ET + R_ET*R_ET), MIN_REAL_NUMBER )); // slope-limiter
+#ifdef RT_OTVET         /* note that the OTVET eddington tensor is close to the correct value for the optically-thin limit. for the diffusion limit
+                            it may be incorrect. we can therefore interpolate using an M1-like relation below, based on the gradients above (used 
+                            to determine which limit we are actually in: ratio f=|Flux|/(c_eff*Energy_density_rad): f<<1 = diffusion limit, f~1 = free-streaming limit: this is our slope-limiter above */
+                        double chi=DMAX(1./3.,DMIN(1.,(3.+4.*lambda*lambda)/(5.+2.*sqrt(4.-3.*lambda*lambda)))), chifac_iso=3.*(1-chi)/2., chifac_ot=(3.*chi-1.)/2.;
+                        for(k=0;k<3;k++) {SphP[i].Gradients.E_gamma_ET[k_freq][k] = chifac_ot*SphP[i].Gradients.E_gamma_ET[k_freq][k] + chifac_iso/3.*GasGradDataPasser[i].Gradients_E_gamma[k_freq][k];}
+#ifdef RT_DIFFUSION_CG
+                        for(k=0;k<6;k++) {SphP[i].ET[k_freq][k] *= chifac_ot; if(k<3) {SphP[i].ET[k_freq][k] += chifac_iso/3.;}} // diagonal components // (this only makes sense if ET is freq-dependent) [note this will cause instability in the explicit methods; only use for CG where ET is explicitly called and this is done only on global timesteps]
+#endif
+#endif // ifdef otvet
+#ifdef RT_FLUXLIMITEDDIFFUSION /* this is simple because the Eddington tensor is always isotropic */
+                        for(k=0;k<3;k++) {SphP[i].Gradients.E_gamma_ET[k_freq][k] = GasGradDataPasser[i].Gradients_E_gamma[k_freq][k]/3.;}
+#endif
+                    }
+                    SphP[i].Lambda_FluxLim[k_freq] = lambda;
+#endif // ifdef fluxlimiter
+                }
+            }
+#endif // ifdef radtransfer
             
-#if defined(EOS_ELASTIC)
-            // update time-derivative of stress tensor (needs to be done before slope-limiting to use full velocity gradient information) //
+#if defined(EOS_ELASTIC) // update time-derivative of stress tensor (needs to be done before slope-limiting to use full velocity gradient information) //
             elastic_body_update_driftkick(i,1.,2);
 #endif
             
             /* finally, we need to apply a sensible slope limiter to the gradients, to prevent overshooting */
-            double stol = 0.0;
-            double stol_tmp, stol_diffusion;
-            stol_diffusion = 0.1; stol_tmp = stol;
-            double h_lim = PPP[i].Hsml;
-//#if (defined(MAGNETIC) && defined(COOLING)) ||
-            h_lim = DMAX(PPP[i].Hsml,GasGradDataPasser[i].MaxDistance);
-//#else
-//            h_lim = DMIN(GasGradDataPasser[i].MaxDistance , 4.0*PPP[i].Hsml);
-//#endif
+            double stol = 0.0, stol_tmp, stol_diffusion; stol_diffusion = 0.1; stol_tmp = stol;
+            double h_lim = PPP[i].Hsml, d_max = DMAX(PPP[i].Hsml,GasGradDataPasser[i].MaxDistance); h_lim = d_max;
             /* fraction of H at which maximum reconstruction is allowed (=0.5 for 'standard'); for pure hydro we can
              be a little more aggresive and the equations are still stable (but this is as far as you want to push it) */
             double a_limiter = 0.25; if(SphP[i].ConditionNumber>100) a_limiter=DMIN(0.5, 0.25 + 0.25 * (SphP[i].ConditionNumber-100)/100);
@@ -1398,40 +1416,42 @@ void hydro_gradient_calc(void)
 #if (SLOPE_LIMITER_TOLERANCE == 0)
             a_limiter *= 2.0; stol = 0.0;
 #endif
-#if defined(KERNEL_CRK_FACES)
-            //a_limiter = 0.5; h_lim = DMAX(PPP[i].Hsml,GasGradDataPasser[i].MaxDistance); stol = 0.0;
-            //a_limiter = 0.25; h_lim = GasGradDataPasser[i].MaxDistance; stol = 0.125;
-#endif
 
-#ifdef SINGLE_STAR_FORMATION
+#ifdef SINGLE_STAR_SINK_DYNAMICS
             SphP[i].Density_Relative_Maximum_in_Kernel = GasGradDataPasser[i].Maxima.Density;
 #endif
-            local_slopelimiter(SphP[i].Gradients.Density,GasGradDataPasser[i].Maxima.Density,GasGradDataPasser[i].Minima.Density,a_limiter,h_lim,0);
-            local_slopelimiter(SphP[i].Gradients.Pressure,GasGradDataPasser[i].Maxima.Pressure,GasGradDataPasser[i].Minima.Pressure,a_limiter,h_lim,stol);
+            local_slopelimiter(SphP[i].Gradients.Density,GasGradDataPasser[i].Maxima.Density,GasGradDataPasser[i].Minima.Density,a_limiter,h_lim,0, 1,d_max,SphP[i].Density);
+            int pressure_is_positive_definite = 1;
+#if defined(EOS_TILLOTSON) || defined(EOS_ELASTIC)
+            pressure_is_positive_definite = 0; /* some physics allow negative pressures - account for that here */
+#endif
+            local_slopelimiter(SphP[i].Gradients.Pressure,GasGradDataPasser[i].Maxima.Pressure,GasGradDataPasser[i].Minima.Pressure,a_limiter,h_lim,stol, pressure_is_positive_definite,d_max,SphP[i].Pressure);
             stol_tmp = stol;
 #if defined(VISCOSITY)
             stol_tmp = DMAX(stol,stol_diffusion);
 #endif
-            for(k1=0;k1<3;k1++) {local_slopelimiter(SphP[i].Gradients.Velocity[k1],GasGradDataPasser[i].Maxima.Velocity[k1],GasGradDataPasser[i].Minima.Velocity[k1],a_limiter,h_lim,stol_tmp);}
+#ifdef TURB_DIFF_DYNAMIC
+            for (k1=0;k1<3;k1++) {local_slopelimiter(GasGradDataPasser[i].GradVelocity_bar[k1], GasGradDataPasser[i].Maxima.Velocity_bar[k1], GasGradDataPasser[i].Minima.Velocity_bar[k1], a_limiter, h_lim, stol, 0,0,0);}
+#endif
+            for(k1=0;k1<3;k1++) {local_slopelimiter(SphP[i].Gradients.Velocity[k1],GasGradDataPasser[i].Maxima.Velocity[k1],GasGradDataPasser[i].Minima.Velocity[k1],a_limiter,h_lim,stol_tmp, 0,0,0);}
 #ifdef DOGRAD_INTERNAL_ENERGY
             stol_tmp = stol;
 #if defined(CONDUCTION)
             stol_tmp = DMAX(stol,stol_diffusion);
 #endif
-            local_slopelimiter(SphP[i].Gradients.InternalEnergy,GasGradDataPasser[i].Maxima.InternalEnergy,GasGradDataPasser[i].Minima.InternalEnergy,a_limiter,h_lim,stol_tmp);
+            local_slopelimiter(SphP[i].Gradients.InternalEnergy,GasGradDataPasser[i].Maxima.InternalEnergy,GasGradDataPasser[i].Minima.InternalEnergy,a_limiter,h_lim,stol_tmp, 1,d_max,SphP[i].InternalEnergyPred);
 #endif
 #ifdef DOGRAD_SOUNDSPEED
-            local_slopelimiter(SphP[i].Gradients.SoundSpeed,GasGradDataPasser[i].Maxima.SoundSpeed,GasGradDataPasser[i].Minima.SoundSpeed,a_limiter,h_lim,stol);
+            local_slopelimiter(SphP[i].Gradients.SoundSpeed,GasGradDataPasser[i].Maxima.SoundSpeed,GasGradDataPasser[i].Minima.SoundSpeed,a_limiter,h_lim,stol, 1,d_max,Particle_effective_soundspeed_i(i));
 #endif
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
-            for(k1=0;k1<NUM_METAL_SPECIES;k1++)
-                local_slopelimiter(SphP[i].Gradients.Metallicity[k1],GasGradDataPasser[i].Maxima.Metallicity[k1],GasGradDataPasser[i].Minima.Metallicity[k1],a_limiter,h_lim,DMAX(stol,stol_diffusion));
+            for(k1=0;k1<NUM_METAL_SPECIES;k1++) {local_slopelimiter(SphP[i].Gradients.Metallicity[k1],GasGradDataPasser[i].Maxima.Metallicity[k1],GasGradDataPasser[i].Minima.Metallicity[k1],a_limiter,h_lim,DMAX(stol,stol_diffusion), 1,d_max,P[i].Metallicity[k1]);}
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
             for(k1=0;k1<N_RT_FREQ_BINS;k1++)
             {
-                //local_slopelimiter(SphP[i].Gradients.E_gamma_ET[k1],GasGradDataPasser[i].Maxima.E_gamma[k1],GasGradDataPasser[i].Minima.E_gamma[k1],a_limiter,h_lim,stol);
-                local_slopelimiter(GasGradDataPasser[i].Gradients_E_gamma[k1],GasGradDataPasser[i].Maxima.E_gamma[k1],GasGradDataPasser[i].Minima.E_gamma[k1],a_limiter,h_lim,DMAX(stol,stol_diffusion));
+                local_slopelimiter(SphP[i].Gradients.E_gamma_ET[k1],GasGradDataPasser[i].Maxima.E_gamma[k1],GasGradDataPasser[i].Minima.E_gamma[k1],a_limiter,h_lim,stol, 0,0,0);
+                local_slopelimiter(GasGradDataPasser[i].Gradients_E_gamma[k1],GasGradDataPasser[i].Maxima.E_gamma[k1],GasGradDataPasser[i].Minima.E_gamma[k1],a_limiter,h_lim,DMAX(stol,stol_diffusion), 1,d_max,SphP[i].E_gamma_Pred[k1]*SphP[i].Density/P[i].Mass);
             }
 #endif
 #ifdef MAGNETIC
@@ -1439,19 +1459,15 @@ void hydro_gradient_calc(void)
             double v_tmp = P[i].Mass / SphP[i].Density;
             double tmp_d = sqrt(1.0e-37 + (2. * All.cf_atime/All.cf_afac1 * SphP[i].Pressure*v_tmp*v_tmp) +
                                 SphP[i].BPred[0]*SphP[i].BPred[0]+SphP[i].BPred[1]*SphP[i].BPred[1]+SphP[i].BPred[2]*SphP[i].BPred[2]);
-            double q = fabs(SphP[i].divB) * PPP[i].Hsml / tmp_d;
-            //double q = 80.0 * fabs(SphP[i].divB) * PPP[i].Hsml / tmp_d; // 300,100 work; 30-50 not great; increased coefficient owing to new formulation with wt_i,wt_j in hydro
-            double alim2 = a_limiter * (1. + q*q);
-            if(alim2 > 0.5) alim2=0.5;
+            double q = fabs(SphP[i].divB) * PPP[i].Hsml / tmp_d, alim2 = a_limiter * (1. + q*q); if(alim2 > 0.5) alim2=0.5;
             stol_tmp = stol;
 #ifdef MHD_NON_IDEAL
             stol_tmp = DMAX(stol,stol_diffusion);
 #endif
-            for(k1=0;k1<3;k1++)
-                local_slopelimiter(SphP[i].Gradients.B[k1],GasGradDataPasser[i].Maxima.B[k1],GasGradDataPasser[i].Minima.B[k1],alim2,h_lim,stol_tmp);
+            for(k1=0;k1<3;k1++) {local_slopelimiter(SphP[i].Gradients.B[k1],GasGradDataPasser[i].Maxima.B[k1],GasGradDataPasser[i].Minima.B[k1],alim2,h_lim,stol_tmp, 0,0,0);}
 #endif
 #if defined(DIVBCLEANING_DEDNER) && !defined(MHD_CONSTRAINED_GRADIENT_MIDPOINT)
-            local_slopelimiter(SphP[i].Gradients.Phi,GasGradDataPasser[i].Maxima.Phi,GasGradDataPasser[i].Minima.Phi,a_limiter,h_lim,stol);
+            local_slopelimiter(SphP[i].Gradients.Phi,GasGradDataPasser[i].Maxima.Phi,GasGradDataPasser[i].Minima.Phi,a_limiter,h_lim,stol, 0,0,0);
 #endif
 #endif
 
@@ -1486,6 +1502,24 @@ void hydro_gradient_calc(void)
                     // slope-limit and convert to physical units //
                     double shearfac_max = 0.5 * sqrt(SphP[i].VelPred[0]*SphP[i].VelPred[0]+SphP[i].VelPred[1]*SphP[i].VelPred[1]+SphP[i].VelPred[2]*SphP[i].VelPred[2]) / h_turb;
                     shear_factor = DMIN(shear_factor , shearfac_max * All.cf_atime) * All.cf_a2inv; // physical
+#ifdef TURB_DIFF_DYNAMIC 
+                    int u, v; double trace = 0;
+                    shearfac_max = 0.5 * sqrt(SphP[i].Velocity_bar[0] * SphP[i].Velocity_bar[0] + SphP[i].Velocity_bar[1] * SphP[i].Velocity_bar[1]+SphP[i].Velocity_bar[2] * SphP[i].Velocity_bar[2]) * All.cf_atime / h_turb;
+                    for (u = 0; u < 3; u++) {
+                        for (v = 0; v < 3; v++) {
+                            SphP[i].VelShear_bar[u][v] = 0.5 * (GasGradDataPasser[i].GradVelocity_bar[u][v] + GasGradDataPasser[i].GradVelocity_bar[v][u]);
+                            if (SphP[i].VelShear_bar[u][v] < 0) {SphP[i].VelShear_bar[u][v] = DMAX(SphP[i].VelShear_bar[u][v], -shearfac_max);}
+                            else {SphP[i].VelShear_bar[u][v] = DMIN(SphP[i].VelShear_bar[u][v], shearfac_max);}
+                            if (u == v) {trace += SphP[i].VelShear_bar[u][u];}}}
+                    /* If it was already trace-free, don't zero out the diagonal components */
+                    if (trace != 0 && NUMDIMS > 1) {for (u = 0; u < NUMDIMS; u++) {SphP[i].VelShear_bar[u][u] -= 1.0 / NUMDIMS * trace;}}
+                    for (u = 0; u < 3; u++) { /* Don't want to recalculate these a bunch later on, so save them */
+                        SphP[i].Velocity_hat[u] *= All.TurbDynamicDiffSmoothing;
+                        for (v = 0; v < 3; v++) {SphP[i].MagShear_bar += SphP[i].VelShear_bar[u][v] * SphP[i].VelShear_bar[u][v];}}
+                    SphP[i].MagShear = sqrt(2.0) * shear_factor / All.cf_a2inv; // Don't want this physical
+                    SphP[i].MagShear_bar = DMIN(sqrt(2.0 * SphP[i].MagShear_bar), shearfac_max); turb_prefactor /= 0.25;
+#endif
+
                     // ok, combine to get the diffusion coefficient //
                     SphP[i].TD_DiffCoeff = turb_prefactor * shear_factor; // physical
                 } else {
@@ -1634,7 +1668,7 @@ void hydro_gradient_calc(void)
     
     /* collect some timing information */
     t1 = WallclockTime = my_second();
-    timeall += timediff(t0, t1);
+    timeall = timediff(t0, t1);
     timecomp = timecomp1 + timecomp2;
     timewait = timewait1 + timewait2;
     timecomm = timecommsumm1 + timecommsumm2;
@@ -1652,6 +1686,10 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
     int startnode, numngb, listindex = 0;
     int j, k, k2, n, swap_to_j;
     double hinv, hinv3, hinv4, r2, u, hinv_j, hinv3_j, hinv4_j;
+#ifdef TURB_DIFF_DYNAMIC
+    double hhat_i, hhat_j, hhatinv_i, hhatinv3_i, hhatinv4_i, hhatinv_j, hhatinv3_j, hhatinv4_j, wkhat_i, wkhat_j, dwkhat_i, dwkhat_j;
+    double tstart, tend;
+#endif
     struct kernel_GasGrad kernel;
     struct GasGraddata_in local;
     struct GasGraddata_out out;
@@ -1670,8 +1708,6 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
         local = GasGradDataGet[target];
     
     /* check if we should bother doing a neighbor loop */
-    if(local.Hsml <= 0) return 0;
-    if(local.Mass == 0) return 0;
     if(gradient_iteration == 0)
         if(local.GQuant.Density <= 0) return 0;
     
@@ -1708,20 +1744,25 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
     {
         while(startnode >= 0)
         {
+#ifdef TURB_DIFF_DYNAMIC
+            if (gradient_iteration == 0) {
+                numngb = ngb_treefind_pairs_threads(local.Pos, All.TurbDynamicDiffFac * kernel.h_i, target, &startnode, mode, exportflag, exportnodecount, exportindex, ngblist);
+            }
+            else
+#endif
+            {
+                numngb = ngb_treefind_pairs_threads(local.Pos, kernel.h_i, target, &startnode, mode, exportflag, exportnodecount, exportindex, ngblist);
+            }
             
-            numngb = ngb_treefind_pairs_threads(local.Pos, kernel.h_i, target, &startnode, mode, exportflag, exportnodecount, exportindex, ngblist);
-            
-            if(numngb < 0)
-                return -1;
+            if(numngb < 0) {return -1;}
             
             for(n = 0; n < numngb; n++)
             {
                 j = ngblist[n];
-                if(P[j].Type != 0) continue;
-                if(j >= N_gas) continue;
+                if(GasGrad_isactive(j)==0) continue;
 
-                int TimeStep_J = (P[j].TimeBin ? (((integertime) 1) << P[j].TimeBin) : 0);
-#ifndef BOX_SHEARING // (shearing box means the fluxes at the boundaries are not actually symmetric, so can't do this) //
+                integertime TimeStep_J = (P[j].TimeBin ? (((integertime) 1) << P[j].TimeBin) : 0);
+#if !defined(BOX_SHEARING) && !defined(_OPENMP) // (shearing box means the fluxes at the boundaries are not actually symmetric, so can't do this; OpenMP on some new compilers goes bad here because pointers [e.g. P...] are not thread-safe shared with predictive operations, and vectorization means no gain here with OMP anyways) //
                 if(local.Timestep > TimeStep_J) continue; /* compute from particle with smaller timestep */
                 /* use relative positions to break degeneracy */
                 if(local.Timestep == TimeStep_J)
@@ -1733,21 +1774,36 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
 #else
                 swap_to_j = 0;
 #endif
-                if(P[j].Mass <= 0) continue;
-                if(SphP[j].Density <= 0) continue;
                 
                 kernel.dp[0] = local.Pos[0] - P[j].Pos[0];
                 kernel.dp[1] = local.Pos[1] - P[j].Pos[1];
                 kernel.dp[2] = local.Pos[2] - P[j].Pos[2];
-#ifdef BOX_PERIODIC			/*  now find the closest image in the given box size  */
-                NEAREST_XYZ(kernel.dp[0],kernel.dp[1],kernel.dp[2],1);
-#endif
+                NEAREST_XYZ(kernel.dp[0],kernel.dp[1],kernel.dp[2],1); /*  now find the closest image in the given box size  */
                 r2 = kernel.dp[0] * kernel.dp[0] + kernel.dp[1] * kernel.dp[1] + kernel.dp[2] * kernel.dp[2];
                 double h_j = PPP[j].Hsml;
 #if !defined(HYDRO_SPH) && !defined(KERNEL_CRK_FACES)
                 if(r2 <= 0) continue;
 #else
                 if(r2 <= 0) {swap_to_j = 0;}
+#endif
+#ifdef TURB_DIFF_DYNAMIC
+#ifdef GALSF_SUBGRID_WINDS
+                if (gradient_iteration == 0 && ((SphP[j].DelayTime == 0 && local.DelayTime == 0) || (SphP[j].DelayTime > 0 && local.DelayTime > 0))) {
+#else
+                if (gradient_iteration == 0) {
+#endif
+                    hhat_i = All.TurbDynamicDiffFac * kernel.h_i; hhat_j = All.TurbDynamicDiffFac * h_j;
+                    if((r2 >= (hhat_i * hhat_i)) && (r2 >= (hhat_j * hhat_j))) continue;
+                    double h_avg = 0.5 * (hhat_i + hhat_j), particle_distance = sqrt(r2);
+                    kernel_hinv(h_avg, &hhatinv_i, &hhatinv3_i, &hhatinv4_i); u = DMIN(particle_distance * hhatinv_i, 1.0);
+                    if(u<1) {kernel_main(u, hhatinv3_i, hhatinv4_i, &wkhat_i, &dwkhat_i, 0);} else {wkhat_i=dwkhat_i=0;} /* wkhat is symmetric in this case W_{ij} = W_{ji} */
+                    double mean_weight = wkhat_i * 0.5 * (SphP[j].Norm_hat + local.Norm_hat) / (local.Norm_hat * SphP[j].Norm_hat);
+                    double weight_i = P[j].Mass * mean_weight, weight_j = local.Mass * mean_weight, Velocity_bar_diff[3];
+                    if(particle_distance < h_avg) {
+                        for(k=0;k<3;k++) {Velocity_bar_diff[k] = SphP[j].Velocity_bar[k] - local.GQuant.Velocity_bar[k]; out.Velocity_hat[k] += Velocity_bar_diff[k] * weight_i;}
+                        if(swap_to_j) {for(k=0;k<3;k++) {SphP[j].Velocity_hat[k] -= Velocity_bar_diff[k] * weight_j;}}
+                    }
+                } /* closes gradient_iteration == 0 */
 #endif
                 if((r2 >= h2_i) && (r2 >= h_j * h_j)) continue;
                 
@@ -1919,6 +1975,20 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
                     MINMAX_CHECK(dp,out.Minima.Pressure,out.Maxima.Pressure);
                     if(swap_to_j) {MINMAX_CHECK(-dp,GasGradDataPasser[j].Minima.Pressure,GasGradDataPasser[j].Maxima.Pressure);}
 
+#ifdef TURB_DIFF_DYNAMIC
+                    double dv_bar[3]; /* Need to calculate the filtered velocity gradient for the filtered shear */
+                    for (k = 0; k < 3; k++) {
+                        dv_bar[k] = SphP[j].Velocity_bar[k] - local.GQuant.Velocity_bar[k];
+#ifdef SHEARING_BOX
+                        if (k == SHEARING_BOX_PHI_COORDINATE) {
+                            if (local.Pos[0] - P[j].Pos[0] > +boxHalf_X) {dv_bar[k] -= Shearing_Box_Vel_Offset;}
+                            if (local.Pos[0] - P[j].Pos[0] < -boxHalf_X) {dv_bar[k] += Shearing_Box_Vel_Offset;}}
+#endif
+                        MINMAX_CHECK(dv_bar[k], out.Minima.Velocity_bar[k], out.Maxima.Velocity_bar[k]);
+                        if (swap_to_j) {MINMAX_CHECK(-dv_bar[k], GasGradDataPasser[j].Minima.Velocity_bar[k], GasGradDataPasser[j].Maxima.Velocity_bar[k]);}
+                    }
+#endif
+
 #if defined(KERNEL_CRK_FACES)
                     {
                         double V_i = local.Mass/local.GQuant.Density, V_j = P[j].Mass/SphP[j].Density;
@@ -2016,7 +2086,7 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
                         if(swap_to_j) {MINMAX_CHECK(-dmetal[k],GasGradDataPasser[j].Minima.Metallicity[k],GasGradDataPasser[j].Maxima.Metallicity[k]);}
                     }
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
                     double dnET[N_RT_FREQ_BINS][6];
                     double dn[N_RT_FREQ_BINS];
                     double V_i_inv = 1/V_i, V_j_inv = SphP[j].Density/P[j].Mass;
@@ -2073,6 +2143,9 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
                             out.Gradients[k].Density += wk_xyz_i * d_rho;
                             out.Gradients[k].Pressure += wk_xyz_i * dp;
                             for(k2=0;k2<3;k2++) {out.Gradients[k].Velocity[k2] += wk_xyz_i * dv[k2];}
+#ifdef TURB_DIFF_DYNAMIC
+                            for (k2 = 0; k2 < 3; k2++) {out.Gradients[k].Velocity_bar[k2] += wk_xyz_i * dv_bar[k2];}
+#endif
 #ifdef DOGRAD_INTERNAL_ENERGY
                             out.Gradients[k].InternalEnergy += wk_xyz_i * du;
 #endif
@@ -2088,7 +2161,7 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
                             for(k2=0;k2<NUM_METAL_SPECIES;k2++) {out.Gradients[k].Metallicity[k2] += wk_xyz_i * dmetal[k2];}
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
                             for(k2=0;k2<N_RT_FREQ_BINS;k2++) 
                             {
                             	out.Gradients[k].E_gamma[k2] += wk_xyz_i * dn[k2];
@@ -2108,6 +2181,9 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
                             SphP[j].Gradients.Density[k] += wk_xyz_j * d_rho;
                             SphP[j].Gradients.Pressure[k] += wk_xyz_j * dp;
                             for(k2=0;k2<3;k2++) {SphP[j].Gradients.Velocity[k2][k] += wk_xyz_j * dv[k2];}
+#ifdef TURB_DIFF_DYNAMIC
+                            for (k2 = 0; k2 < 3; k2++) {GasGradDataPasser[j].GradVelocity_bar[k2][k] += wk_xyz_j * dv_bar[k2];}
+#endif
 #ifdef DOGRAD_INTERNAL_ENERGY
                             SphP[j].Gradients.InternalEnergy[k] += wk_xyz_j * du;
 #endif
@@ -2127,7 +2203,7 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
 #if defined(TURB_DIFF_METALS) && !defined(TURB_DIFF_METALS_LOWORDER)
                             for(k2=0;k2<NUM_METAL_SPECIES;k2++) {SphP[j].Gradients.Metallicity[k2][k] += wk_xyz_j * dmetal[k2];}
 #endif
-#ifdef RT_EVOLVE_EDDINGTON_TENSOR
+#ifdef RT_COMPGRAD_EDDINGTON_TENSOR
                             for(k2=0;k2<N_RT_FREQ_BINS;k2++) 
                             {
                             	GasGradDataPasser[j].Gradients_E_gamma[k2][k] += wk_xyz_j * dn[k2];
@@ -2194,7 +2270,7 @@ int GasGrad_evaluate(int target, int mode, int *exportflag, int *exportnodecount
 
 void *GasGrad_evaluate_primary(void *p, int gradient_iteration)
 {
-#define CONDITION_FOR_EVALUATION if(P[i].Type==0)
+#define CONDITION_FOR_EVALUATION if(GasGrad_isactive(i))
 #define EVALUATION_CALL GasGrad_evaluate(i,0,exportflag,exportnodecount,exportindex,ngblist,gradient_iteration)
 #include "../system/code_block_primary_loop_evaluation.h"
 #undef CONDITION_FOR_EVALUATION

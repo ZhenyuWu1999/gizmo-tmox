@@ -11,7 +11,7 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * substantially (condensed, new feedback routines added,
  * some optimizatins, and new variable/memory conventions added)
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
@@ -41,7 +41,7 @@ int force_treeevaluate(int target, int mode, int *exportflag, int *exportnodecou
 int force_treeevaluate_ewald_correction(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex);
 int force_treeevaluate_potential(int target, int type, int *nexport, int *nsend_local);
 
-void force_drift_node(int no, int time1);
+void force_drift_node(int no, integertime time1);
      
 void force_tree_discardpartials(void);
 void force_treeupdate_pseudos(int);
@@ -106,6 +106,8 @@ int ngb_treefind_pairs_threads(MyDouble searchcenter[3], MyFloat hsml, int targe
 		       int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);		       
 int ngb_treefind_variable_targeted(MyDouble searchcenter[3], MyFloat hsml, int target, int *startnode, int mode,
  			  int *nexport, int *nsend_local, int TARGET_BITMASK);
+int ngb_treefind_pairs_targeted(MyDouble searchcenter[3], MyFloat hsml, int target, int *startnode, int mode,
+                                   int *nexport, int *nsend_local, int TARGET_BITMASK);
 int ngb_treefind_variable_threads(MyDouble searchcenter[3], MyFloat hsml, int target, int *startnode, int mode,
 			  int *exportflag, int *exportnodecount, int *exportindex, int *ngblist);
 

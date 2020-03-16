@@ -11,30 +11,33 @@
  */
 /* --------------------------------------------------------------------------------- */
 /* --------------------------------------------------------------------------------- */
-int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist)
+int hydro_force_evaluate(int target, int mode, int *exportflag, int *exportnodecount, int *exportindex, int *ngblist, int loop_iteration)
 {
     int j, k, n, startnode, numngb, kernel_mode, listindex;
     double hinv_i,hinv3_i,hinv4_i,hinv_j,hinv3_j,hinv4_j,V_i,V_j,dt_hydrostep,r2,rinv,rinv_soft,u,Particle_Size_i;
     double v_hll,k_hll,b_hll; v_hll=k_hll=0,b_hll=1;
     struct kernel_hydra kernel;
-    struct hydrodata_in local;
-    struct hydrodata_out out;
+    struct INPUT_STRUCT_NAME local;
+    struct OUTPUT_STRUCT_NAME out;
     struct Conserved_var_Riemann Fluxes;
     listindex = 0;
-    memset(&out, 0, sizeof(struct hydrodata_out));
+    memset(&out, 0, sizeof(struct OUTPUT_STRUCT_NAME));
     memset(&kernel, 0, sizeof(struct kernel_hydra));
     memset(&Fluxes, 0, sizeof(struct Conserved_var_Riemann));
 #ifndef HYDRO_SPH
     struct Input_vec_Riemann Riemann_vec;
     struct Riemann_outputs Riemann_out;
+    memset(&Riemann_vec, 0, sizeof(struct Input_vec_Riemann));
+    memset(&Riemann_out, 0, sizeof(struct Riemann_outputs));
     double face_area_dot_vel;
     face_area_dot_vel = 0;
 #endif
     double face_vel_i=0, face_vel_j=0, Face_Area_Norm=0, Face_Area_Vec[3];
 
 #ifdef HYDRO_MESHLESS_FINITE_MASS
-    double epsilon_entropic_eos_big = 0.5; // can be anything from (small number=more diffusive, less accurate entropy conservation) to ~1.1-1.3 (least diffusive, most noisy)
-    double epsilon_entropic_eos_small = 1.e-3; // should be << epsilon_entropic_eos_big
+    double epsilon_entropic_eos_big, epsilon_entropic_eos_small;
+    epsilon_entropic_eos_big = 0.5; // can be anything from (small number=more diffusive, less accurate entropy conservation) to ~1.1-1.3 (least diffusive, most noisy)
+    epsilon_entropic_eos_small = 1.e-3; // should be << epsilon_entropic_eos_big
 #if defined(FORCE_ENTROPIC_EOS_BELOW)
     epsilon_entropic_eos_small = FORCE_ENTROPIC_EOS_BELOW; // if set manually
 #elif !defined(SELFGRAVITY_OFF)
@@ -44,15 +47,16 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
 
     if(mode == 0)
     {
-        particle2in_hydra(&local, target); // this setup allows for all the fields we need to define (don't hard-code here)
+        particle2in_hydra(&local, target, loop_iteration); // this setup allows for all the fields we need to define (don't hard-code here)
     }
     else
     {
-        local = HydroDataGet[target]; // this setup allows for all the fields we need to define (don't hard-code here)
+        local = DATAGET_NAME[target]; // this setup allows for all the fields we need to define (don't hard-code here)
     }
     
     /* certain particles should never enter the loop: check for these */
     if(local.Mass <= 0) return 0;
+    if(local.Density <= 0) return 0;
 #ifdef GALSF_SUBGRID_WINDS
     if(local.DelayTime > 0) {return 0;}
 #endif
@@ -67,13 +71,6 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
     hinv_j=hinv3_j=hinv4_j=0;
     V_i = local.Mass / local.Density;
     Particle_Size_i = pow(V_i,1./NUMDIMS) * All.cf_atime; // in physical, used below in some routines //
-    double Amax_i = MAX_REAL_NUMBER;
-#if (NUMDIMS==2)
-    Amax_i = 2. * sqrt(V_i/M_PI);
-#endif
-#if (NUMDIMS==3)
-    Amax_i = M_PI * pow((3.*V_i)/(4.*M_PI), 2./3.);
-#endif    
     dt_hydrostep = local.Timestep * All.Timebase_interval / All.cf_hubble_a; /* (physical) timestep */
     out.MaxSignalVel = kernel.sound_i;
     kernel_mode = 0; /* need dwk and wk */
@@ -107,12 +104,9 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
     double vcsa2_i = kernel.sound_i*kernel.sound_i + kernel.alfven2_i;
 #endif // MAGNETIC //
 
-#if defined(RT_EVOLVE_NGAMMA_IN_HYDRO)
-    double Fluxes_E_gamma[N_RT_FREQ_BINS];
-    double tau_c_i[N_RT_FREQ_BINS];
-    for(k=0;k<N_RT_FREQ_BINS;k++) {tau_c_i[k] = Particle_Size_i * local.Kappa_RT[k]*local.Density*All.cf_a3inv;}
+#ifdef RT_SOLVER_EXPLICIT
+    double tau_c_i[N_RT_FREQ_BINS]; for(k=0;k<N_RT_FREQ_BINS;k++) {tau_c_i[k] = Particle_Size_i * local.Kappa_RT[k]*local.Density*All.cf_a3inv;}
 #endif
-
     
     /* --------------------------------------------------------------------------------- */
     /* Now start the actual SPH computation for this particle */
@@ -124,7 +118,7 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
     else
     {
 #ifndef DONOTUSENODELIST
-        startnode = HydroDataGet[target].NodeList[0];
+        startnode = DATAGET_NAME[target].NodeList[0];
         startnode = Nodes[startnode].u.d.nextnode;	/* open it */
 #else
         startnode = All.MaxPart;	/* root node */
@@ -138,19 +132,22 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
             /* --------------------------------------------------------------------------------- */
             /* get the neighbor list */
             /* --------------------------------------------------------------------------------- */
-            numngb = ngb_treefind_pairs_threads(local.Pos, kernel.h_i, target, &startnode, mode, exportflag,
-                                       exportnodecount, exportindex, ngblist);
+            numngb = ngb_treefind_pairs_threads(local.Pos, kernel.h_i, target, &startnode, mode, exportflag, exportnodecount, exportindex, ngblist);
             if(numngb < 0) return -1;
             
             for(n = 0; n < numngb; n++)
             {
                 j = ngblist[n];
-                
-                /* check if I need to compute this pair-wise interaction from "i" to "j", or skip it and 
-                    let it be computed from "j" to "i" */
-                int TimeStep_J = (P[j].TimeBin ? (1 << P[j].TimeBin) : 0);
+                if(P[j].Mass <= 0) continue;
+                if(SphP[j].Density <= 0) continue;
+#ifdef GALSF_SUBGRID_WINDS
+                if(SphP[j].DelayTime > 0) continue; /* no hydro forces for decoupled wind particles */
+#endif
+
+                /* check if I need to compute this pair-wise interaction from "i" to "j", or skip it and let it be computed from "j" to "i" */
+                integertime TimeStep_J = (P[j].TimeBin ? (((integertime) 1) << P[j].TimeBin) : 0);
                 int j_is_active_for_fluxes = 0;
-#ifndef BOX_SHEARING // (shearing box means the fluxes at the boundaries are not actually symmetric, so can't do this) //
+#if !defined(BOX_SHEARING) && !defined(_OPENMP) // (shearing box means the fluxes at the boundaries are not actually symmetric, so can't do this; OpenMP on some new compilers goes bad here because pointers [e.g. P...] are not thread-safe shared with predictive operations, and vectorization means no gain here with OMP anyways) //
                 if(local.Timestep > TimeStep_J) continue; /* compute from particle with smaller timestep */
                 /* use relative positions to break degeneracy */
                 if(local.Timestep == TimeStep_J)
@@ -160,17 +157,10 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                 }
                 if(TimeBinActive[P[j].TimeBin]) {j_is_active_for_fluxes = 1;}
 #endif
-                if(P[j].Mass <= 0) continue;
-                if(SphP[j].Density <= 0) continue;
-#ifdef GALSF_SUBGRID_WINDS
-                if(SphP[j].DelayTime > 0) continue; /* no hydro forces for decoupled wind particles */
-#endif
                 kernel.dp[0] = local.Pos[0] - P[j].Pos[0];
                 kernel.dp[1] = local.Pos[1] - P[j].Pos[1];
                 kernel.dp[2] = local.Pos[2] - P[j].Pos[2];
-#ifdef BOX_PERIODIC  /* find the closest image in the given box size  */
-                NEAREST_XYZ(kernel.dp[0],kernel.dp[1],kernel.dp[2],1);
-#endif
+                NEAREST_XYZ(kernel.dp[0],kernel.dp[1],kernel.dp[2],1); /* find the closest image in the given box size  */
                 r2 = kernel.dp[0] * kernel.dp[0] + kernel.dp[1] * kernel.dp[1] + kernel.dp[2] * kernel.dp[2];
                 kernel.h_j = PPP[j].Hsml;
                 
@@ -212,7 +202,8 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                 kernel.dv[1] = local.Vel[1] - VelPred_j[1];
                 kernel.dv[2] = local.Vel[2] - VelPred_j[2];
                 kernel.rho_ij_inv = 2.0 / (local.Density + SphP[j].Density);
-                
+                double Particle_Size_j = Get_Particle_Size(j) * All.cf_atime; /* physical units */
+
                 /* --------------------------------------------------------------------------------- */
                 /* sound speed, relative velocity, and signal velocity computation */
                 kernel.sound_j = Particle_effective_soundspeed_i(j);
@@ -306,15 +297,15 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                     with the HLL reimann problem solution. This adds numerical diffusion (albeit limited to the magnitude of the 
                     physical diffusion coefficients), but stabilizes the relevant equations */
 #ifdef HYDRO_SPH
-        face_vel_i = face_vel_j = 0;
-        for(k=0;k<3;k++) 
-        {
-        face_vel_i += local.Vel[k] * kernel.dp[k] / (kernel.r * All.cf_atime); 
-        face_vel_j += SphP[j].VelPred[k] * kernel.dp[k] / (kernel.r * All.cf_atime);
-        }
-        // SPH: use the sph 'effective areas' oriented along the lines between particles and direct-difference gradients
-        Face_Area_Norm = local.Mass * P[j].Mass * fabs(kernel.dwk_i+kernel.dwk_j) / (local.Density * SphP[j].Density);
-        for(k=0;k<3;k++) {Face_Area_Vec[k] = Face_Area_Norm * kernel.dp[k]/kernel.r;}
+                face_vel_i = face_vel_j = 0;
+                for(k=0;k<3;k++)
+                {
+                    face_vel_i += local.Vel[k] * kernel.dp[k] / (kernel.r * All.cf_atime);
+                    face_vel_j += SphP[j].VelPred[k] * kernel.dp[k] / (kernel.r * All.cf_atime);
+                }
+                // SPH: use the sph 'effective areas' oriented along the lines between particles and direct-difference gradients
+                Face_Area_Norm = local.Mass * P[j].Mass * fabs(kernel.dwk_i+kernel.dwk_j) / (local.Density * SphP[j].Density) * All.cf_atime*All.cf_atime;
+                for(k=0;k<3;k++) {Face_Area_Vec[k] = Face_Area_Norm * kernel.dp[k]/kernel.r;}
 #endif
 
 #ifdef MAGNETIC
@@ -357,12 +348,20 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
 #endif
                 
 #ifdef TURB_DIFFUSION
-#include "turbulent_diffusion.h"
+#include "../turb/turbulent_diffusion.h"
 #endif
+
+#ifdef CHIMES_TURB_DIFF_IONS
+#include "chimes_turbulent_ion_diffusion.h" 
+#endif 
                 
                 
-#ifdef RT_DIFFUSION_EXPLICIT
+#ifdef RT_SOLVER_EXPLICIT
+#if defined(RT_EVOLVE_INTENSITIES)
+#include "../radiation/rt_direct_ray_transport.h"
+#else
 #include "../radiation/rt_diffusion_explicit.h"
+#endif
 #endif
                 
                 
@@ -374,13 +373,15 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
                 if(dmass_holder > 0) {dmass_limiter=P[j].Mass;} else {dmass_limiter=local.Mass;}
                 dmass_limiter *= 0.1;
                 if(fabs(dmass_holder) > dmass_limiter) {dmass_holder *= dmass_limiter / fabs(dmass_holder);}
-                out.dMass += dmass_holder;
+                if((local.Timestep < TimeStep_J) || (local.Timestep==TimeStep_J && j_is_active_for_fluxes==1)) {out.dMass += dmass_holder; SphP[j].dMass -= dmass_holder;}
+                if(local.Timestep==TimeStep_J && j_is_active_for_fluxes==0) {out.dMass += 0.5*dmass_holder; SphP[j].dMass -= 0.5*dmass_holder;}
+                 /* this gets subtracted here to ensure the exchange is exact */
                 out.DtMass += Fluxes.rho;
-#ifndef BOX_SHEARING
-                SphP[j].dMass -= dmass_holder;
-#endif
                 double gravwork[3]; gravwork[0]=Fluxes.rho*kernel.dp[0]; gravwork[1]=Fluxes.rho*kernel.dp[1]; gravwork[2]=Fluxes.rho*kernel.dp[2];
                 for(k=0;k<3;k++) {out.GravWorkTerm[k] += gravwork[k];}
+#ifdef METALS   /* if we have mass fluxes, we need to have metal fluxes if we're using them (or any other passive scalars) */
+                if(Fluxes.rho > 0) {out.Dyield[k] += (P[j].Metallicity[k] - local.Metallicity[k]) * dmass_holder;}
+#endif
 #endif
                 for(k=0;k<3;k++) {out.Acc[k] += Fluxes.v[k];}
                 out.DtInternalEnergy += Fluxes.p;                
@@ -421,6 +422,9 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
                     SphP[j].DtMass -= Fluxes.rho;
                     for(k=0;k<3;k++) {SphP[j].GravWorkTerm[k] -= gravwork[k];}
+#ifdef METALS       /* if we have mass fluxes, we need to have metal fluxes if we're using them (or any other passive scalars) */
+                    if(Fluxes.rho < 0) {SphP[j].Dyield[k] = (P[j].Metallicity[k] - local.Metallicity[k]) * dmass_holder;}
+#endif
 #endif
                     for(k=0;k<3;k++) {SphP[j].HydroAccel[k] -= Fluxes.v[k];}
                     SphP[j].DtInternalEnergy -= Fluxes.p;
@@ -454,40 +458,20 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
 #endif
 #endif
 #endif // magnetic //
+                } // j_is_active_for_fluxes
 
-                }
-
-                /* if we have mass fluxes, we need to have metal fluxes if we're using them (or any other passive scalars) */
-#ifdef HYDRO_MESHLESS_FINITE_VOLUME
-                if(dmass_holder != 0)
-                {
-#ifdef METALS
-                    if(Fluxes.rho > 0)
-                    {
-                        /* particle i gains mass from particle j */
-                        for(k=0;k<NUM_METAL_SPECIES;k++)
-                            out.Dyield[k] += (P[j].Metallicity[k] - local.Metallicity[k]) * dmass_holder;
-                    } else {
-                        /* particle j gains mass from particle i */
-                        dmass_holder /= -P[j].Mass;
-                        for(k=0;k<NUM_METAL_SPECIES;k++)
-                            P[j].Metallicity[k] += (local.Metallicity[k] - P[j].Metallicity[k]) * dmass_holder;
-                    }
-#endif
-                }
-#endif
-
+                
                 /* --------------------------------------------------------------------------------- */
                 /* don't forget to save the signal velocity for time-stepping! */
                 /* --------------------------------------------------------------------------------- */
-                if(kernel.vsig > out.MaxSignalVel) out.MaxSignalVel = kernel.vsig;
+                if(kernel.vsig > out.MaxSignalVel) {out.MaxSignalVel = kernel.vsig;}
                 if(j_is_active_for_fluxes) {if(kernel.vsig > SphP[j].MaxSignalVel) SphP[j].MaxSignalVel = kernel.vsig;}
 #ifdef WAKEUP
                 if(!(TimeBinActive[P[j].TimeBin]))
                 {
-                    if(kernel.vsig > WAKEUP*SphP[j].MaxSignalVel) PPPZ[j].wakeup = 1;
+                    if(kernel.vsig > WAKEUP*SphP[j].MaxSignalVel) {PPPZ[j].wakeup = 1; NeedToWakeupParticles_local = 1;}
 #if (SLOPE_LIMITER_TOLERANCE <= 0)
-                    if(local.Timestep*WAKEUP < TimeStep_J) PPPZ[j].wakeup = 1;
+                    if(local.Timestep*WAKEUP < TimeStep_J) {PPPZ[j].wakeup = 1; NeedToWakeupParticles_local = 1;}
 #endif
                 }
 #endif
@@ -501,20 +485,15 @@ int hydro_evaluate(int target, int mode, int *exportflag, int *exportnodecount, 
             listindex++;
             if(listindex < NODELISTLENGTH)
             {
-                startnode = HydroDataGet[target].NodeList[listindex];
-                if(startnode >= 0)
-                    startnode = Nodes[startnode].u.d.nextnode;	/* open it */
+                startnode = DATAGET_NAME[target].NodeList[listindex];
+                if(startnode >= 0) {startnode = Nodes[startnode].u.d.nextnode;}	/* open it */
             }
         } // if(mode == 1) //
 #endif
     } // while(startnode >= 0) //
     
     /* Now collect the result at the right place */
-    if(mode == 0)
-        out2particle_hydra(&out, target, 0);
-    else
-        HydroDataResult[target] = out;
-    
+    if(mode == 0) {out2particle_hydra(&out, target, 0, loop_iteration);} else {DATARESULT_NAME[target] = out;}
     return 0;
 }
 

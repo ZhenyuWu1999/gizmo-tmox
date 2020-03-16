@@ -27,7 +27,7 @@
     /* need to include an effective stress for large negative pressures when elements are too close, to prevent tensile instability */
     if((local.Pressure<0)||(SphP[j].Pressure<0))
     {
-        double h_eff = 0.5*(Particle_Size_i + Get_Particle_Size(j)*All.cf_atime); // effective inter-particle spacing around these elements
+        double h_eff = 0.5*(Particle_Size_i + Particle_Size_j); // effective inter-particle spacing around these elements
         if(kernel.r < 2.*h_eff) // check if close
         {
             double r_over_h_eff = kernel.r / h_eff, wk_0, wk_r, dwk_tmp; // define separation relative to mean
@@ -198,7 +198,7 @@
         double visc = -BulkVisc_ij * mu_ij * (c_ij - 2*mu_ij) * kernel.rho_ij_inv; /* this method should use beta/alpha=2 */
 #endif
 #ifndef NOVISCOSITYLIMITER
-        double dt = 2 * IMAX(local.Timestep, (P[j].TimeBin ? (1 << P[j].TimeBin) : 0)) * All.Timebase_interval;
+        double dt = 2 * TIMAX(local.Timestep, (P[j].TimeBin ? (((integertime) 1) << P[j].TimeBin) : 0)) * All.Timebase_interval;
         if(dt > 0 && kernel.dwk_ij < 0)
             visc = DMIN(visc, 0.5 * fac_vsic_fix * kernel.vdotr2 / ((local.Mass + P[j].Mass) * kernel.dwk_ij * kernel.r * dt));
 #endif

@@ -13,7 +13,7 @@
  */
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO (mostly initializing 
  * new/modified variables, as needed)
  */
@@ -104,13 +104,17 @@ void init(void)
                 printf("ICFormat=%d not supported.\n", All.ICFormat);
             endrun(0);
     }
+
+#ifdef CHIMES_INITIALISE_IN_EQM 
+    for (i = 0; i < N_gas; i++) 
+      allocate_gas_abundances_memory(&(ChimesGasVars[i]), &ChimesGlobalVars); 
+#endif 
     
     All.Time = All.TimeBegin;
     set_cosmo_factors_for_current_time();
     
     
-    
-#ifdef COOLING
+#if defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
     IonizeParams();
 #endif
     
@@ -170,7 +174,7 @@ void init(void)
     /* To construct the BH-tree for N particles, somewhat less than N
      internal tree-nodes are necessary for ‘normal’ particle distributions. 
      TreeAllocFactor sets the number of internal tree-nodes allocated in units of the particle number. 
-     By experience, space for ≃ 0.65N internal nodes is usually fully sufficient for typical clustered 
+     By experience, space for ~0.65N internal nodes is usually fully sufficient for typical clustered 
      particle distributions, so a value of 0.7 should put you on the safe side. If the employed particle 
      number per processor is very small (less than a thousand or so), or if there are many particle pairs 
      with identical or nearly identical coordinates, a higher value may be required. Since the number of 
@@ -196,7 +200,6 @@ void init(void)
         for(j = 0; j < GRAVCOSTLEVELS; j++)
             P[i].GravCost[j] = 0;
     
-   
     if(All.ComovingIntegrationOn)	/*  change to new velocity variable */
     {
         for(i = 0; i < NumPart; i++)
@@ -206,13 +209,62 @@ void init(void)
 	    }
     }
     
+#ifdef DM_SIDM
+    init_self_interactions();
+#endif
     
     for(i = 0; i < NumPart; i++)	/*  start-up initialization */
     {
-        for(j = 0; j < 3; j++)
-            P[i].GravAccel[j] = 0;
-        
-        /* DISTORTION PARTICLE SETUP */
+        for(j = 0; j < 3; j++) {P[i].GravAccel[j] = 0;}
+
+#ifdef COMPUTE_TIDAL_TENSOR_IN_GRAVTREE /* init tidal tensor for first output (not used for calculation) */
+        P[i].tidal_tensorps[0][0]=P[i].tidal_tensorps[0][1]=P[i].tidal_tensorps[0][2]=0;
+        P[i].tidal_tensorps[1][0]=P[i].tidal_tensorps[1][1]=P[i].tidal_tensorps[1][2]=0;
+        P[i].tidal_tensorps[2][0]=P[i].tidal_tensorps[2][1]=P[i].tidal_tensorps[2][2]=0;
+#ifdef PMGRID
+        P[i].tidal_tensorpsPM[0][0]=P[i].tidal_tensorpsPM[0][1]=P[i].tidal_tensorpsPM[0][2]=0;
+        P[i].tidal_tensorpsPM[1][0]=P[i].tidal_tensorpsPM[1][1]=P[i].tidal_tensorpsPM[1][2]=0;
+        P[i].tidal_tensorpsPM[2][0]=P[i].tidal_tensorpsPM[2][1]=P[i].tidal_tensorpsPM[2][2]=0;
+#endif
+#endif
+#ifdef GDE_DISTORTIONTENSOR
+        /* find caustics by sign analysis of configuration space distortion */
+        P[i].last_determinant = 1.0;
+#ifdef OUTPUT_GDE_LASTCAUSTIC
+        P[i].lc_Time = 0.0; /* all entries zero -> no caustic yet */
+        P[i].lc_Pos[0] = 0.0; P[i].lc_Pos[1] = 0.0; P[i].lc_Pos[2] = 0.0;
+        P[i].lc_Vel[0] = 0.0; P[i].lc_Vel[1] = 0.0; P[i].lc_Vel[2] = 0.0;
+        P[i].lc_rho_normed_cutoff = 0.0;
+        P[i].lc_Dir_x[0] = 0.0; P[i].lc_Dir_x[1] = 0.0; P[i].lc_Dir_x[2] = 0.0;
+        P[i].lc_Dir_y[0] = 0.0; P[i].lc_Dir_y[1] = 0.0; P[i].lc_Dir_y[2] = 0.0;
+        P[i].lc_Dir_z[0] = 0.0; P[i].lc_Dir_z[1] = 0.0; P[i].lc_Dir_z[2] = 0.0;
+        P[i].lc_smear_x = 0.0; P[i].lc_smear_y = 0.0; P[i].lc_smear_z = 0.0;
+#endif
+        for(i1 = 0; i1 < 6; i1++) {for(i2 = 0; i2 < 6; i2++) {if(i1 == i2) {P[i].distortion_tensorps[i1][i2] = 1.0;} else {P[i].distortion_tensorps[i1][i2] = 0.0;}}}
+        if(All.ComovingIntegrationOn) /* for cosmological simulations we do init here, not read from ICs */
+        {
+#ifndef GDE_READIC
+            P[i].caustic_counter = 0.0; /* no caustic passages in the beginning */
+#ifndef GDE_LEAN
+            P[i].a0 = All.TimeBegin; /* Lagrange time of particle */
+            /* approximation: perfect Hubble Flow -> peculiar sheet orientation is exactly zero */
+            for(i1 = 0; i1 < 3; i1++) {for(i2 = 0; i2 < 3; i2++) {GDE_VMATRIX(i,i1,i2) = 0.0;}}
+            /* approximation: initial sream density equals background density */
+            P[i].init_density = All.Omega0 * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
+#else
+            All.GDEInitStreamDensity = All.Omega0 * 3 * All.Hubble_H0_CodeUnits * All.Hubble_H0_CodeUnits / (8 * M_PI * All.G);
+#endif
+#endif
+        }
+#ifndef GDE_LEAN
+        /* annihilation stuff */
+        P[i].s_1_last = 1.0; P[i].s_2_last = 1.0; P[i].s_3_last = 1.0; P[i].second_deriv_last = 0.0; P[i].rho_normed_cutoff_last = 1.0;
+        P[i].s_1_current = 1.0; P[i].s_2_current = 1.0; P[i].s_3_current = 1.0; P[i].second_deriv_current = 0.0; P[i].rho_normed_cutoff_current = 1.0;
+        P[i].annihilation = 0.0; P[i].analytic_caustics = 0.0; P[i].analytic_annihilation = 0.0;
+#endif
+        if(All.ComovingIntegrationOn) {P[i].stream_density = GDE_INITDENSITY(i) / (All.TimeBegin * All.TimeBegin * All.TimeBegin);} else {P[i].stream_density = GDE_INITDENSITY(i);}
+#endif /* GDE_DISTORTIONTENSOR */
+
         
 #ifdef KEEP_DM_HSML_AS_GUESS
         if(RestartFlag != 1)
@@ -224,7 +276,7 @@ void init(void)
             P[i].GravPM[j] = 0;
 #endif
         P[i].Ti_begstep = 0;
-        P[i].Ti_current = 0;
+        P[i].Ti_current = (integertime)0;
         P[i].TimeBin = 0;
         
         if(header.flag_ic_info != FLAG_SECOND_ORDER_ICS)
@@ -261,63 +313,72 @@ void init(void)
             int k; for(k=0;k<AREA_WEIGHTED_SUM_ELEMENTS;k++) {P[i].Area_weighted_sum[k] = 0;}
 #endif
         }
-        
+       
 #if defined(FLAG_NOT_IN_PUBLIC_CODE_X) || defined(GALSF_FB_MECHANICAL) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_THERMAL)
         if(RestartFlag == 0)
         {
-            P[i].StellarAge = -2.0 * All.InitStellarAgeinGyr / (All.UnitTime_in_Megayears*0.001) * get_random_number(P[i].ID + 3);
+	        P[i].StellarAge = -2.0 * All.InitStellarAgeinGyr / (All.UnitTime_in_Megayears*0.001) * get_random_number(P[i].ID + 3);
         }
 #endif
         
 #ifdef GRAIN_FLUID
-        if(RestartFlag == 0)
+        if((RestartFlag == 0) && ((1 << P[i].Type) & (GRAIN_PTYPES)))
         {
+            int grain_subtype = 1; P[i].Grain_Size = 0; /* default assumption about particulate sub-type for operations below */
+#if defined(PIC_MHD)
+            grain_subtype = P[i].Grain_SubType; /* check if the 'grains' are really PIC elements */
+#endif
             /* Change grain mass to change the distribution of sizes.  Grain_Size_Spectrum_Powerlaw parameter sets d\mu/dln(R_d) ~ R_d^Grain_Size_Spectrum_Powerlaw */
-            P[i].Grain_Size = All.Grain_Size_Min * exp( gsl_rng_uniform(random_generator) * log(All.Grain_Size_Max/All.Grain_Size_Min) );
-            if(P[i].Type==3) {if(All.Grain_Size_Max > All.Grain_Size_Min*1.0001 && fabs(All.Grain_Size_Spectrum_Powerlaw) != 0) {P[i].Mass *= (All.Grain_Size_Spectrum_Powerlaw/(pow(All.Grain_Size_Max/All.Grain_Size_Min,All.Grain_Size_Spectrum_Powerlaw)-1.)) * pow(P[i].Grain_Size/All.Grain_Size_Min,All.Grain_Size_Spectrum_Powerlaw) * log(All.Grain_Size_Max/All.Grain_Size_Min);}}
-
-
-#ifdef GRAIN_RDI_TESTPROBLEM
-	    if(P[i].Type == 3) /* initialize various quantities for test problems from parameters set in the ICs */
-	    {
-		P[i].Mass *= All.Dust_to_Gas_Mass_Ratio;
-		{ 	
-			double tS0 = 0.626657 * P[i].Grain_Size * sqrt(GAMMA); /* stopping time [Epstein] for driftvel->0 */
-                        double a0 = tS0 * All.Vertical_Grain_Accel / (1.+All.Dust_to_Gas_Mass_Ratio); /* acc * tS0 / (1+mu) */
+            if(grain_subtype <= 2)
+            {
+                P[i].Grain_Size = All.Grain_Size_Min * exp( gsl_rng_uniform(random_generator) * log(All.Grain_Size_Max/All.Grain_Size_Min) );
+                if(All.Grain_Size_Max > All.Grain_Size_Min*1.0001 && fabs(All.Grain_Size_Spectrum_Powerlaw) != 0) {
+                    P[i].Mass *= (All.Grain_Size_Spectrum_Powerlaw/(pow(All.Grain_Size_Max/All.Grain_Size_Min,All.Grain_Size_Spectrum_Powerlaw)-1.)) *
+                    pow(P[i].Grain_Size/All.Grain_Size_Min,All.Grain_Size_Spectrum_Powerlaw) * log(All.Grain_Size_Max/All.Grain_Size_Min);}
+#ifdef GRAIN_RDI_TESTPROBLEM /* initialize various quantities for test problems from parameters set in the ICs */
+                P[i].Mass *= All.Dust_to_Gas_Mass_Ratio;
+                double tS0 = 0.626657 * P[i].Grain_Size * sqrt(GAMMA_DEFAULT); /* stopping time [Epstein] for driftvel->0 */
+                double a0 = tS0 * All.Vertical_Grain_Accel / (1.+All.Dust_to_Gas_Mass_Ratio); /* acc * tS0 / (1+mu) */
 #ifdef GRAIN_RDI_TESTPROBLEM_ACCEL_DEPENDS_ON_SIZE
-			a0 *= All.Grain_Size_Max / P[i].Grain_Size;
+                a0 *= All.Grain_Size_Max / P[i].Grain_Size;
 #endif
-                        double ct = cos(All.Vertical_Grain_Accel_Angle * M_PI/180.), st = sin(All.Vertical_Grain_Accel_Angle * M_PI/180.); /* relevant angles */
-			int k; double agamma=0.220893; // 9pi/128 //
-			double tau2=0, w0=sqrt((sqrt(1.+4.*agamma*a0*a0)-1.)/(2.*agamma)); // exact solution if no Lorentz forces and Epstein drag //
+                double ct = cos(All.Vertical_Grain_Accel_Angle * M_PI/180.), st = sin(All.Vertical_Grain_Accel_Angle * M_PI/180.); /* relevant angles */
+                int k; double agamma=0.220893; // 9pi/128 //
+                double tau2=0, ct2=0, w0=sqrt((sqrt(1.+4.*agamma*a0*a0)-1.)/(2.*agamma)); // exact solution if no Lorentz forces and Epstein drag //
 #ifdef GRAIN_LORENTZFORCE
-			double tL_i = All.Grain_Charge_Parameter/All.Grain_Size_Max * pow(All.Grain_Size_Max/P[i].Grain_Size,2) * All.BiniZ; // 1/Lorentz in code units
-			double ct2=ct*ct, tau2_0=pow(tS0*tL_i,2), f_tau_guess2=0; // variables for below //
-			for(k=0;k<20;k++)
-			{
-			   tau2 = tau2_0 / (1. + agamma*w0*w0); // guess tau [including velocity dependence] //
-			   f_tau_guess2 = (1.+tau2*ct2) / (1.+tau2); // what the projection factor (reduction in w from projection) would be //
-			   w0 = sqrt((sqrt(1.+4.*agamma*a0*a0*f_tau_guess2)-1.)/(2.*agamma)); // re-calculate w0 with this // 
-			}
+                double tL_i = All.Grain_Charge_Parameter/All.Grain_Size_Max * pow(All.Grain_Size_Max/P[i].Grain_Size,2) * All.BiniZ; // 1/Lorentz in code units
+                ct2=ct*ct; double tau2_0=pow(tS0*tL_i,2), f_tau_guess2=0; // variables for below //
+                for(k=0;k<20;k++)
+                {
+                   tau2 = tau2_0 / (1. + agamma*w0*w0); // guess tau [including velocity dependence] //
+                   f_tau_guess2 = (1.+tau2*ct2) / (1.+tau2); // what the projection factor (reduction in w from projection) would be //
+                   w0 = sqrt((sqrt(1.+4.*agamma*a0*a0*f_tau_guess2)-1.)/(2.*agamma)); // re-calculate w0 with this //
+                }
 #endif
-		w0 /= sqrt((1.+tau2)*(1.+tau2*ct2)); // ensures normalization to unity with convention below //
-		P[i].Vel[0] = w0*st; P[i].Vel[1] = w0*sqrt(tau2)*st; P[i].Vel[2] = w0*(1.+tau2)*ct;
-		}
-	    }	    
-#endif
-
+                w0 /= sqrt((1.+tau2)*(1.+tau2*ct2)); // ensures normalization to unity with convention below //
+                int non_gdir=1;
+                if(GRAV_DIRECTION_RDI==1) {non_gdir=2;}
+                P[i].Vel[0] = w0*st; P[i].Vel[non_gdir] = w0*sqrt(tau2)*st; P[i].Vel[GRAV_DIRECTION_RDI] = w0*(1.+tau2)*ct;
+                a0 = tS0 * All.Vertical_Gravity_Strength / (1.+All.Dust_to_Gas_Mass_Ratio); w0=sqrt((sqrt(1.+4.*agamma*a0*a0)-1.)/(2.*agamma));
+                P[i].Vel[GRAV_DIRECTION_RDI] -= w0;
+#endif // closes rdi_testproblem
+            }
             P[i].Gas_Density = P[i].Gas_InternalEnergy = P[i].Gas_Velocity[0]=P[i].Gas_Velocity[1]=P[i].Gas_Velocity[2]=0;
-#ifdef GRAIN_LORENTZFORCE
+#if defined(GRAIN_BACKREACTION)
+            P[i].Grain_DeltaMomentum[0]=P[i].Grain_DeltaMomentum[1]=P[i].Grain_DeltaMomentum[2]=0;
+#endif
+#if defined(GRAIN_LORENTZFORCE)
             P[i].Gas_B[0]=P[i].Gas_B[1]=P[i].Gas_B[2]=0;
 #endif
-        }
-#endif
+        } // closes check on restartflag and particle type
+#endif // closes grain_fluid
         
         
         
 #ifdef METALS
         All.SolarAbundances[0]=0.02;        // all metals (by mass); present photospheric abundances from Asplund et al. 2009 (Z=0.0134, proto-solar=0.0142) in notes;
                                             //   also Anders+Grevesse 1989 (older, but hugely-cited compilation; their Z=0.0201, proto-solar=0.0213)
+
 #ifdef COOL_METAL_LINES_BY_SPECIES
         if (NUM_METAL_SPECIES>=10) {
             All.SolarAbundances[1]=0.28;    // He  (10.93 in units where log[H]=12, so photospheric mass fraction -> Y=0.2485 [Hydrogen X=0.7381]; Anders+Grevesse Y=0.2485, X=0.7314)
@@ -334,7 +395,7 @@ void init(void)
 #endif // COOL_METAL_LINES_BY_SPECIES
         
         if(RestartFlag == 0) {
-#if defined(COOL_METAL_LINES_BY_SPECIES) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_MECHANICAL) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_THERMAL)
+#if defined(COOL_METAL_LINES_BY_SPECIES) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_MECHANICAL) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_THERMAL)  
             P[i].Metallicity[0] = All.InitMetallicityinSolar*All.SolarAbundances[0];
 #else
             P[i].Metallicity[0] = 0;
@@ -344,21 +405,48 @@ void init(void)
             /* need to allow for a primordial He abundance */
             if(NUM_METAL_SPECIES>=10) P[i].Metallicity[1]=0.25+(All.SolarAbundances[1]-0.25)*P[i].Metallicity[0]/All.SolarAbundances[0];
         } // if(RestartFlag == 0)
+
+#else 
 #endif // METALS
         
         
         
-        
 #ifdef BLACK_HOLES
+#ifdef BH_WAKEUP_GAS
+	    if(P[i].Type == 0) {P[i].LowestBHTimeBin = TIMEBINS;}
+#endif
+#ifdef SINGLE_STAR_FORMATION
+        P[i].BH_Ngb_Flag = 0;
+#endif	
+#ifdef SINGLE_STAR_TIMESTEPPING
+	    P[i].min_bh_approach_time = P[i].min_bh_freefall_time = MAX_REAL_NUMBER;
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+	    P[i].SuperTimestepFlag = 0;
+#endif
+#endif	
         if(P[i].Type == 5)
         {
             count_holes++;
             if(RestartFlag == 0)
             {
                 BPP(i).BH_Mass = All.SeedBlackHoleMass;
+#ifdef SINGLE_STAR_SINK_DYNAMICS
+                BPP(i).BH_Mass = P[i].Mass;
+#endif
+#ifdef GRAIN_FLUID
+                BPP(i).BH_Dust_Mass = 0;
+#endif                
+#ifdef BH_GRAVCAPTURE_FIXEDSINKRADIUS
+                BPP(i).SinkRadius = All.ForceSoftening[5];
+#endif			
 #ifdef BH_ALPHADISK_ACCRETION
                 BPP(i).BH_Mass_AlphaDisk = All.SeedAlphaDiskMass;
 #endif
+#ifdef BH_FOLLOW_ACCRETED_ANGMOM
+                double bh_mu=2*get_random_number(P[i].ID+3)-1, bh_phi=2*M_PI*get_random_number(P[i].ID+4), bh_sin=sqrt(1-bh_mu*bh_mu);
+                double spin_prefac = All.G * P[i].BH_Mass / C_LIGHT_CODE; // assume initially maximally-spinning BH with random orientation
+                P[i].BH_Specific_AngMom[0]=spin_prefac*bh_sin*cos(bh_phi); P[i].BH_Specific_AngMom[1]=spin_prefac*bh_sin*sin(bh_phi); P[i].BH_Specific_AngMom[2]=spin_prefac*bh_mu;
+#endif		
 #ifdef BH_COUNTPROGS
                 BPP(i).BH_CountProgs = 1;
 #endif
@@ -371,8 +459,7 @@ void init(void)
     MPI_Allreduce(&count_holes, &All.TotBHs, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
 #endif
     
-    for(i = 0; i < TIMEBINS; i++)
-        TimeBinActive[i] = 1;
+    for(i = 0; i < TIMEBINS; i++) {TimeBinActive[i] = 1;}
     
     reconstruct_timebins();
     
@@ -405,10 +492,10 @@ void init(void)
         for(j=0;j<3;j++) SphP[i].GravWorkTerm[j] = 0;
 #endif
         
-#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(AGS_HSML_CALCULATION_IS_ACTIVE)
         PPPZ[i].AGS_zeta = 0;
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-        PPP[i].AGS_Hsml = PPP[i].Hsml;
+        if(1 & ADAPTIVE_GRAVSOFT_FORALL) {PPP[i].AGS_Hsml = PPP[i].Hsml;} else {PPP[i].AGS_Hsml = All.ForceSoftening[0];}
 #endif
 #endif
         
@@ -428,6 +515,30 @@ void init(void)
         
 #ifdef TURB_DIFFUSION
         SphP[i].TD_DiffCoeff = 0;
+
+#ifdef TURB_DIFF_DYNAMIC
+        int u, v; /* start with the standard Smagorinsky-Lilly constant from Kolmogorov theory */
+        SphP[i].TD_DynDiffCoeff = 0.01;
+        SphP[i].h_turb = 0;
+        SphP[i].FilterWidth_bar = 0;
+        SphP[i].MagShear_bar = 0;
+        SphP[i].MagShear = 0;
+        SphP[i].Norm_hat = 0;
+        SphP[i].Dynamic_numerator = 0;
+        SphP[i].Dynamic_denominator = 0;
+#ifdef IO_TURB_DIFF_DYNAMIC_ERROR
+        SphP[i].TD_DynDiffCoeff_error = 0;
+#endif
+        for (u = 0; u < 3; u++) {
+            if (RestartFlag != 7) {
+                SphP[i].Velocity_bar[u] = 0;
+                SphP[i].Velocity_hat[u] = 0;
+            }
+            for (v = 0; v < 3; v++) {
+                SphP[i].VelShear_bar[u][v] = 0;
+            }
+        }
+#endif
 #endif
         
         if(RestartFlag == 0)
@@ -439,6 +550,14 @@ void init(void)
 #ifdef COOLING
             SphP[i].Ne = 1.0;
 #endif
+#ifdef CHIMES_STELLAR_FLUXES 
+	    int kc; 
+	    for (kc = 0; kc < CHIMES_LOCAL_UV_NBINS; kc++) 
+	      { 
+		SphP[i].Chimes_fluxPhotIon[kc] = 0; 
+		SphP[i].Chimes_G0[kc] = 0; 
+	      }
+#endif
         }
 #ifdef GALSF_SUBGRID_WINDS
         if(RestartFlag == 0)
@@ -447,13 +566,16 @@ void init(void)
         SphP[i].HostHaloMass = 0;
 #endif
 #endif // GALSF_SUBGRID_WINDS //
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_HII_REGIONS) 
+        SphP[i].DelayTimeHII = 0;
+#endif
 #ifdef GALSF_FB_TURNOFF_COOLING
         SphP[i].DelayTimeCoolingSNe = 0;
 #endif
 #ifdef GALSF
         SphP[i].Sfr = 0;
-#if (GALSF_SFR_VIRIAL_SF_CRITERION==3)
-	SphP[i].AlphaVirial_SF_TimeSmoothed = 0;
+#if (GALSF_SFR_VIRIAL_SF_CRITERION>=3)
+        SphP[i].AlphaVirial_SF_TimeSmoothed = 0;
 #endif
 #endif
 #ifdef MAGNETIC
@@ -523,20 +645,20 @@ void init(void)
     assign_unique_ids();
 #endif
     /* assign other ID parameters needed */
+
     if(RestartFlag==0) {for(i = 0; i < NumPart; i++) {P[i].ID_child_number = 0; P[i].ID_generation = 0;}}
 #ifdef NO_CHILD_IDS_IN_ICS
     if(RestartFlag != 1) {for(i = 0; i < NumPart; i++) {P[i].ID_child_number = 0; P[i].ID_generation = 0;}}
-#endif
-    
+#endif 
+
     
 #ifdef TEST_FOR_IDUNIQUENESS
     test_id_uniqueness();
 #endif
     
-    Flag_FullStep = 1;		/* to ensure that Peano-Hilber order is done */
-    
+    Flag_FullStep = 1;		/* to ensure that Peano-Hilbert order is done */
     TreeReconstructFlag = 1;
-    
+
     
 #ifdef SHIFT_BY_HALF_BOX
     for(i = 0; i < NumPart; i++)
@@ -567,59 +689,36 @@ void init(void)
     if(RestartFlag != 3 && RestartFlag != 5)
         setup_smoothinglengths();
     
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
-    if(RestartFlag != 3 && RestartFlag != 5)
-        ags_setup_smoothinglengths();
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
+    if(RestartFlag != 3 && RestartFlag != 5) {ags_setup_smoothinglengths();}
 #endif
     
 #ifdef GALSF_SUBGRID_WINDS
 #if (GALSF_SUBGRID_WIND_SCALING==2)
-    if(RestartFlag != 3 && RestartFlag != 5)
-        disp_setup_smoothinglengths();
+    if(RestartFlag != 3 && RestartFlag != 5) {disp_setup_smoothinglengths();}
 #endif
 #endif
     
 #if defined GALSF_SFR_IMF_VARIATION
-    for(i = 0; i < NumPart; i++)
-    {
-        P[i].IMF_Mturnover = 2.0; // reset to normal IMF
-    }
+    for(i = 0; i < NumPart; i++) {P[i].IMF_Mturnover = 2.0;} // reset to normal IMF
 #endif
     
-#if defined(WAKEUP) && defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if defined(WAKEUP) && defined(AGS_HSML_CALCULATION_IS_ACTIVE)
     for(i=0;i<NumPart;i++) {P[i].wakeup=0;}
 #endif
 
-#if defined(TURB_DRIVING)
-    {
-        double mass = 0, glob_mass;
-        int i;
-        for(i=0; i< N_gas; i++)
-            mass += P[i].Mass;
-        MPI_Allreduce(&mass, &glob_mass, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-        All.RefDensity = glob_mass / (boxSize_X*boxSize_Y*boxSize_Z);
-        All.RefInternalEnergy = All.IsoSoundSpeed*All.IsoSoundSpeed / (GAMMA*GAMMA_MINUS1);
-    }
-#endif
     
     /* HELLO! This here is where you should insert custom code for hard-wiring the ICs of various test problems */
 
-
-    
     
     density();
     for(i = 0; i < N_gas; i++)	/* initialize sph_properties */
     {
         int k; k=0;
         SphP[i].InternalEnergyPred = SphP[i].InternalEnergy;
-
-#if defined(TURB_DRIVING) && defined(EOS_ENFORCE_ADIABAT)
-        SphP[i].InternalEnergy = All.RefInternalEnergy;
-        SphP[i].InternalEnergyPred = All.RefInternalEnergy;
-#endif
+        
         // re-match the predicted and initial velocities and B-field values, just to be sure //
         for(j=0;j<3;j++) SphP[i].VelPred[j]=P[i].Vel[j];
-        
 #if defined(HYDRO_MESHLESS_FINITE_VOLUME) && (HYDRO_FIX_MESH_MOTION==0)
         for(j=0;j<3;j++) {SphP[i].ParticleVel[k] = 0;} // set these to zero and forget them, for the rest of the run //
 #endif
@@ -644,11 +743,13 @@ void init(void)
         SphP[i].MassTrue = P[i].Mass;
         for(j=0;j<3;j++) SphP[i].GravWorkTerm[j] = 0;
 #endif
-#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(ADAPTIVE_GRAVSOFT_FORALL)
+#if defined(ADAPTIVE_GRAVSOFT_FORGAS) || defined(AGS_HSML_CALCULATION_IS_ACTIVE)
         PPPZ[i].AGS_zeta = 0;
 #endif
 #ifdef WAKEUP
         if(RestartFlag!=0) {PPPZ[i].wakeup=0;}
+        NeedToWakeupParticles = 0;
+        NeedToWakeupParticles_local = 0;
 #endif
 #ifdef SUPER_TIMESTEP_DIFFUSION
         SphP[i].Super_Timestep_Dt_Explicit = 0;
@@ -707,7 +808,7 @@ void init(void)
 #endif
 #ifdef MERGESPLIT_HARDCODE_MIN_MASS
         All.MinMassForParticleMerger = MERGESPLIT_HARDCODE_MIN_MASS;
-#endif
+#endif 
     }
     
     
@@ -724,13 +825,10 @@ void init(void)
     
     if(RestartFlag == 3)
     {
-        
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
-        if(ThisTask == 0)
-            printf("*ADAPTIVE_GRAVSOFT_FORALL* Computation of softening lengths... \n");
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
+        if(ThisTask == 0) {printf("*AGS_HSML_CALCULATION_IS_ACTIVE* Computation of softening lengths... \n");}
         ags_setup_smoothinglengths();
-        if(ThisTask == 0)
-            printf("*ADAPTIVE_GRAVSOFT_FORALL* Computation of softening lengths done. \n");
+        if(ThisTask == 0) {printf("*AGS_HSML_CALCULATION_IS_ACTIVE* Computation of softening lengths done. \n");}
 #endif
         
 #ifdef FOF
@@ -778,6 +876,55 @@ void init(void)
         savepositions(RestartSnapNum);
         endrun(0);
     }
+
+#ifdef CHIMES_INITIALISE_IN_EQM 
+    if (RestartFlag != 1) 
+      {
+	/* Note that stellar fluxes computed through the 
+	 * gravity tree are all zero at this stage, 
+	 * because the gravitational forces have not yet 
+	 * been computed. So the equilibrium abundances 
+	 * computed here include only the extragalactic UVB. */ 
+	if (ThisTask == 0) 
+	  printf("Computing equilibrium CHIMES abundances. \n"); 
+
+	int iter_number; 
+	
+#ifdef _OPENMP 
+	int ThisThread; 
+	
+#pragma omp parallel private(i, iter_number, ThisThread) 
+	{
+	  ThisThread = omp_get_thread_num(); 
+
+#pragma omp for schedule(dynamic) 
+#endif 
+	  for(i = 0; i < N_gas; i++)
+	    {
+	      initialise_gas_abundances(&(ChimesGasVars[i]), &ChimesGlobalVars); 
+
+#ifdef CHIMES_TURB_DIFF_IONS 
+	      chimes_update_turbulent_abundances(i, 1); 
+#endif 
+
+	      chimes_update_gas_vars(i); 
+
+	      // Evolve the chemistry for (1 / nH) Myr (limited to 1 Gyr) ten times at fixed temperature.
+	      ChimesGasVars[i].hydro_timestep = DMIN(3.16e13 / ChimesGasVars[i].nH_tot, 3.16e16); 
+	      ChimesGasVars[i].ThermEvolOn = 0; 
+
+	      for (iter_number = 0; iter_number < 10; iter_number++)
+		chimes_network(&(ChimesGasVars[i]), &ChimesGlobalVars, AllRates_omp[ThisThread], all_reactions_root_omp[ThisThread], nonmolecular_reactions_root_omp[ThisThread]); 
+
+#ifdef CHIMES_TURB_DIFF_IONS 
+	      chimes_update_turbulent_abundances(i, 1); 
+#endif 
+	    }
+#ifdef _OPENMP 
+	} // End of parallel block 
+#endif 
+      } // RestartFlag != 1 
+#endif // CHIMES_INITIALISE_IN_EQM 
 }
 
 
@@ -835,9 +982,9 @@ void setup_smoothinglengths(void)
 #if defined(DO_DENSITY_AROUND_STAR_PARTICLES) || defined(GRAIN_FLUID)
         for(i = 0; i < NumPart; i++)
 #else
-            for(i = 0; i < N_gas; i++)
+        for(i = 0; i < N_gas; i++)
 #endif
-            {
+        {
                 no = Father[i];
                 
                 while(10 * All.DesNumNgb * P[i].Mass > Nodes[no].u.d.mass)
@@ -891,8 +1038,7 @@ void setup_smoothinglengths(void)
     if(RestartFlag == 0 || RestartFlag == 2)
     {
         for(i = 0; i < NumPart; i++)
-            if(P[i].Type > 0)
-                PPP[i].Hsml = All.SofteningTable[P[i].Type];
+            if(P[i].Type > 0) {PPP[i].Hsml = All.SofteningTable[P[i].Type];}
     }
 #endif
  
@@ -924,7 +1070,7 @@ void assign_unique_ids(void)
 }
 
 
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 void ags_setup_smoothinglengths(void)
 {
     int i, no, p;
@@ -934,30 +1080,37 @@ void ags_setup_smoothinglengths(void)
         {
             P[i].Particle_DivVel = 0;
             PPPZ[i].AGS_zeta = 0;
-            if(P[i].Type > 0)
+            if(ags_density_isactive(i) || P[i].Type==0) // type is AGS-active //
             {
-                no = Father[i];
-                while(10 * All.AGS_DesNumNgb * P[i].Mass > Nodes[no].u.d.mass)
+                if(P[i].Type > 0)
                 {
-                    p = Nodes[no].u.d.father;
-                    if(p < 0)
-                        break;
-                    no = p;
-                }
-                PPP[i].AGS_Hsml = 2. * pow(1.0/NORM_COEFF * All.AGS_DesNumNgb * P[i].Mass / Nodes[no].u.d.mass, 1.0/NUMDIMS) * Nodes[no].len;
-                if(All.SofteningTable[P[i].Type] != 0)
-                {
-                    if((PPP[i].AGS_Hsml>ADAPTIVE_GRAVSOFT_FORALL*All.SofteningTable[P[i].Type])||(PPP[i].AGS_Hsml<=0.01*All.SofteningTable[P[i].Type])||(Nodes[no].u.d.mass<=0)||(Nodes[no].len<=0))
-                        PPP[i].AGS_Hsml = sqrt(ADAPTIVE_GRAVSOFT_FORALL) * All.SofteningTable[P[i].Type];
+                    no = Father[i];
+                    while(10 * All.AGS_DesNumNgb * P[i].Mass > Nodes[no].u.d.mass)
+                    {
+                        p = Nodes[no].u.d.father;
+                        if(p < 0) break;
+                        no = p;
+                    }
+                    PPP[i].AGS_Hsml = 2. * pow(1.0/NORM_COEFF * All.AGS_DesNumNgb * P[i].Mass / Nodes[no].u.d.mass, 1.0/NUMDIMS) * Nodes[no].len;
+                    if(All.SofteningTable[P[i].Type] != 0)
+                    {
+                        if((PPP[i].AGS_Hsml>1e6*All.ForceSoftening[P[i].Type])||(PPP[i].AGS_Hsml<=1e-3*All.ForceSoftening[P[i].Type])||(Nodes[no].u.d.mass<=0)||(Nodes[no].len<=0))
+                            PPP[i].AGS_Hsml = 1e2 * All.ForceSoftening[P[i].Type]; /* random guess to get things started here, thats all */
+                    }
+                } else {
+                    PPP[i].AGS_Hsml = PPP[i].Hsml;
                 }
             } else {
-                PPP[i].AGS_Hsml = PPP[i].Hsml;
+                PPP[i].AGS_Hsml = All.ForceSoftening[P[i].Type]; /* not AGS-active, use fixed softening */
             }
         }
     }
     ags_density();
+#ifdef DM_FUZZY
+    do_dm_fuzzy_initialization();
+#endif
 }
-#endif // ADAPTIVE_GRAVSOFT_FORALL
+#endif // AGS_HSML_CALCULATION_IS_ACTIVE
 
 
 #if defined(GALSF_SUBGRID_WINDS)
@@ -1027,11 +1180,7 @@ void test_id_uniqueness(void)
     for(i = 0; i < NumPart; i++)
         ids[i] = P[i].ID;
     
-#ifdef ALTERNATIVE_PSORT
-    init_sort_ID(ids, NumPart);
-#else
     parallel_sort(ids, NumPart, sizeof(MyIDType), compare_IDs);
-#endif
     
     for(i = 1; i < NumPart; i++)
         if(ids[i] == ids[i - 1])

@@ -30,7 +30,7 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part by Phil Hopkins (phopkins@caltech.edu) for GIZMO. The modifications 
  * mostly center on added functionality for new modules, elimination of unnecessary
  * variables, implementing the DEVELOPER_MODE options, and re-organizing the read order 
@@ -47,24 +47,39 @@ void begrun(void)
 #endif
   if(ThisTask == 0)
     {
-      printf("\nRunning on %d MPI tasks.\n", NTask);
+     printf("Running on %d MPI tasks.\n", NTask);
 #ifdef _OPENMP
 #pragma omp parallel private(tid)
       {
 #pragma omp master
-	printf("\nUsing %d OpenMP threads\n", omp_get_num_threads());
-
+	printf("Using %d OpenMP threads\n", omp_get_num_threads());
 	tid = omp_get_thread_num();
-	/*
-	   printf("Hello from thread = %d\n", tid);
-	 */
       }
 #endif
 
-      printf("Size of particle structure       %d  [bytes]\n", (int) sizeof(struct particle_data));
-      printf("\nSize of sph particle structure   %d  [bytes]\n", (int) sizeof(struct sph_particle_data));
+      printf("\nSize of particle structure       %d  [bytes]\n", (int) sizeof(struct particle_data));
+      printf("Size of hydro-cell structure   %d  [bytes]\n\n", (int) sizeof(struct sph_particle_data));
 
     }
+
+#ifdef CHIMES_TURB_DIFF_IONS 
+  // Check that TURB_DIFF_METALS and TURB_DIFF_METALS_LOWORDER 
+  // have also been switched on. 
+#ifndef TURB_DIFF_METALS 
+  if (ThisTask == 0) 
+    {
+      printf("ERROR: CHIMES_TURB_DIFF_IONS requires TURB_DIFF_METALS, but this is missing. Aborting.\n"); 
+      endrun(6572); 
+    }
+#endif // !(TURB_DIFF_METALS) 
+#ifndef TURB_DIFF_METALS_LOWORDER 
+  if (ThisTask == 0) 
+    {
+      printf("ERROR: CHIMES_TURB_DIFF_IONS requires TURB_DIFF_METALS_LOWORDER, but this is missing. Aborting.\n"); 
+      endrun(6573); 
+    }
+#endif // !(TURB_DIFF_METALS_LOWORDER) 
+#endif // CHIMES_TURB_DIFF_IONS 
 
   read_parameter_file(ParameterFile);	/* ... read in parameters for this run */
 
@@ -137,6 +152,9 @@ void begrun(void)
     long_range_init();
 #endif
 
+#ifdef SUBFIND
+  GrNr = -1;
+#endif
 
 #ifdef EOS_TABULATED
     int ierr = eos_init(All.EosTable);
@@ -155,6 +173,9 @@ void begrun(void)
     init_turb();
 #endif
 
+#if defined(DM_SIDM)
+    init_geofactor_table();
+#endif
 
   All.TimeLastRestartFile = CPUThisRun;
 
@@ -188,7 +209,7 @@ void begrun(void)
       All.ErrTolIntAccuracy = all.ErrTolIntAccuracy;
       All.MinGasHsmlFractional = all.MinGasHsmlFractional;
       All.MinGasTemp = all.MinGasTemp;
-        
+       
         /* allow softenings to be modified during the run */
         if(All.ComovingIntegrationOn)
         {
@@ -225,6 +246,35 @@ void begrun(void)
       All.CritPhysDensity = all.CritPhysDensity;
       All.MaxSfrTimescale = all.MaxSfrTimescale;
 #endif
+
+#ifdef GALSF_EQS_POLYTROP
+ /*We are impossing the values for SF from the
+  * restart files. This could be deleted. 
+  * DOUBLE CHECK THIS!! */
+    if(ThisTask == 0)
+    {    
+      printf("EoS Gamma Effective: was %e, now is %e\n",
+         All.SF_EOSGammaEffective, all.SF_EOSGammaEffective);
+    }    
+
+    All.SF_EOSGammaEffective = all.SF_EOSGammaEffective;
+
+    if(ThisTask == 0)
+    {    
+      printf("EoS Threshold Energy: was %e, now is %e\n",
+         All.SF_EOSEnergyAtThreshold_ERG, all.SF_EOSEnergyAtThreshold_ERG);
+    }    
+ 
+    All.SF_EOSEnergyAtThreshold_ERG = all.SF_EOSEnergyAtThreshold_ERG;
+ 
+    if(ThisTask == 0)
+    {    
+      printf("Schmidt Law Normalization: was %e, now is %e\n",
+         All.SF_SchmidtLawCoeff_MSUNpYRpKPC2, all.SF_SchmidtLawCoeff_MSUNpYRpKPC2     );   
+    }    
+    All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 = all.SF_SchmidtLawCoeff_MSUNpYRpKPC2;
+#endif //GALSF_EQS_POLYTROP
+
         
 
 #ifdef SPHAV_CD10_VISCOSITY_SWITCH
@@ -252,13 +302,16 @@ void begrun(void)
 #ifdef BLACK_HOLES
       All.BlackHoleMaxAccretionRadius = all.BlackHoleMaxAccretionRadius;
 #endif
+#ifdef RT_LEBRON
+        All.PhotonMomentum_Coupled_Fraction = all.PhotonMomentum_Coupled_Fraction;
+#endif
 
 #ifdef GR_TABULATED_COSMOLOGY
       All.DarkEnergyConstantW = all.DarkEnergyConstantW;
 #endif
         
       All.MaxNumNgbDeviation = all.MaxNumNgbDeviation;
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
       /* Allow the tolerance over the number of neighbours to vary during the run:
        * If it was initially set to a very strict value, convergence in ngb-iteration may at some point fail */
       All.AGS_MaxNumNgbDeviation = all.AGS_MaxNumNgbDeviation;
@@ -294,6 +347,11 @@ void begrun(void)
   init_clouds();
 #endif
 
+#ifdef GALSF_EFFECTIVE_EQS
+  init_clouds();
+#endif
+
+
   char contfname[1000];
   sprintf(contfname, "%scont", All.OutputDir);
   unlink(contfname);
@@ -327,6 +385,18 @@ void begrun(void)
 #endif
 
 
+#ifdef RADTRANSFER
+#if defined(RT_EVOLVE_INTENSITIES)
+    rt_init_intensity_directions();
+#endif
+#if defined(RT_DIFFUSION_CG)
+    All.Radiation_Ti_begstep = 0;
+#endif
+#ifdef RT_CHEM_PHOTOION
+    rt_get_sigma();
+#endif
+    rt_set_simple_inits(RestartFlag);
+#endif
 
     
   if(All.ComovingIntegrationOn)
@@ -352,10 +422,10 @@ void set_units(void)
   double meanweight;
 
   All.UnitTime_in_s = All.UnitLength_in_cm / All.UnitVelocity_in_cm_per_s;
-  All.UnitTime_in_Megayears = All.UnitTime_in_s / SEC_PER_MEGAYEAR;
+  All.UnitTime_in_Megayears = All.UnitTime_in_s / (1.0e6*SEC_PER_YEAR);
 
   if(All.GravityConstantInternal == 0)
-    All.G = GRAVITY / pow(All.UnitLength_in_cm, 3) * All.UnitMass_in_g * pow(All.UnitTime_in_s, 2);
+    All.G = GRAVITY_G / pow(All.UnitLength_in_cm, 3) * All.UnitMass_in_g * pow(All.UnitTime_in_s, 2);
   else
     All.G = All.GravityConstantInternal;
 #ifdef GR_TABULATED_COSMOLOGY_G
@@ -367,9 +437,13 @@ void set_units(void)
   All.UnitPressure_in_cgs = All.UnitMass_in_g / All.UnitLength_in_cm / pow(All.UnitTime_in_s, 2);
   All.UnitEnergy_in_cgs = All.UnitMass_in_g * pow(All.UnitLength_in_cm, 2) / pow(All.UnitTime_in_s, 2);
     
+#ifdef GDE_DISTORTIONTENSOR
+  All.UnitDensity_in_Gev_per_cm3 = 5.609589206e23 / pow(All.UnitLength_in_cm, 3) * All.UnitMass_in_g; /* 5.609589206e23 is the factor to convert from g to GeV/c^2, the rest comes from All.UnitDensity_in_cgs */
+#endif
+    
   /* convert some physical input parameters to internal units */
 
-  All.Hubble_H0_CodeUnits = HUBBLE * All.UnitTime_in_s;
+  All.Hubble_H0_CodeUnits = HUBBLE_CGS * All.UnitTime_in_s;
 
   if(ThisTask == 0)
     {
@@ -380,65 +454,58 @@ void set_units(void)
       printf("UnitVelocity_in_cm_per_s = %g \n", All.UnitVelocity_in_cm_per_s);
       printf("UnitDensity_in_cgs = %g \n", All.UnitDensity_in_cgs);
       printf("UnitEnergy_in_cgs = %g \n", All.UnitEnergy_in_cgs);
+#ifdef GDE_DISTORTIONTENSOR
+      printf("Annihilation radiation units:\n");
+      printf("UnitDensity_in_Gev_per_cm3 = %g\n", All.UnitDensity_in_Gev_per_cm3);
+#endif
 
       printf("\n");
     }
+    
+#ifdef COOL_LOW_TEMPERATURES
+    meanweight = 1. / ( HYDROGEN_MASSFRAC*0.5 + (1-HYDROGEN_MASSFRAC)/4. + 1./(16.+12.)); /* assumes fully-molecular if low-temp cooling enabled */
+#else
+    meanweight = 4.0 / (1 + 3 * HYDROGEN_MASSFRAC); /* assumes fully-atomic otherwise */
+#endif
+    All.MinEgySpec = All.MinGasTemp / (meanweight * (GAMMA_DEFAULT-1) * U_TO_TEMP_UNITS);
 
-  meanweight = 4.0 / (1 + 3 * HYDROGEN_MASSFRAC);	/* note: assuming NEUTRAL GAS */
-
-  All.MinEgySpec = 1 / meanweight * (1.0 / GAMMA_MINUS1) * (BOLTZMANN / PROTONMASS) * All.MinGasTemp;
-  All.MinEgySpec *= All.UnitMass_in_g / All.UnitEnergy_in_cgs;
 
 #if defined(GALSF)
   /* for historical reasons, we need to convert to "All.MaxSfrTimescale", defined as the SF timescale in code units at the critical physical
      density given above. use the dimensionless SfEffPerFreeFall (which has been read in) to calculate this. This must be done -BEFORE- calling set_units_sfr) */
 #ifndef GALSF_EFFECTIVE_EQS
-  All.MaxSfrTimescale = (1/All.MaxSfrTimescale) * sqrt(3.*M_PI / (32. * All.G * (All.CritPhysDensity * meanweight * PROTONMASS / (All.UnitDensity_in_cgs*All.HubbleParam*All.HubbleParam))));
+    All.MaxSfrTimescale = (1/All.MaxSfrTimescale) * sqrt(3.*M_PI / (32. * All.G * (All.CritPhysDensity * meanweight * PROTONMASS / (All.UnitDensity_in_cgs*All.HubbleParam*All.HubbleParam))));
 #endif
-  set_units_sfr();
+    set_units_sfr();
 #endif
 
 
-#define cm (All.HubbleParam/All.UnitLength_in_cm)
-#define g  (All.HubbleParam/All.UnitMass_in_g)
-#define s  (All.HubbleParam/All.UnitTime_in_s)
-#define erg (g*cm*cm/(s*s))
-#define keV (1.602e-9*erg)
-#define deg 1.0
-#define m_p (PROTONMASS * g)
-#define k_B (BOLTZMANN * erg / deg)
-
+    
+#ifdef DM_FUZZY
+    /* For Schroedinger equation: this encodes the coefficient with the mass of the particle: units vel*L = hbar / particle_mass. This is the key variable used throughout */
+    All.ScalarField_hbar_over_mass = 591569.0 / ((double)All.ScalarField_hbar_over_mass * (double)All.UnitVelocity_in_cm_per_s * (double)All.UnitLength_in_cm/(double)All.HubbleParam);
+#endif
+    
 
 #if defined(CONDUCTION_SPITZER) || defined(VISCOSITY_BRAGINSKII)
-    /* Note: Because we replace \nabla(T) in the conduction equation with
-     * \nable(u), our conduction coefficient is not the usual kappa, but
-     * rather kappa*(gamma-1)*mu/kB. We therefore need to multiply with
-     * another factor of (meanweight_ion / k_B * GAMMA_MINUS1).
-     */
-    double coefficient;
-    double meanweight_ion = m_p * 4.0 / (8 - 5 * (1 - HYDROGEN_MASSFRAC)); /* assuming full ionization */
-    coefficient = meanweight_ion / k_B * GAMMA_MINUS1;
-    
+    /* Note: Because we replace \nabla(T) in the conduction equation with \nabla(u), our conduction coefficient is not the usual kappa, but
+     * rather kappa*(gamma-1)*mu/kB. We therefore need to multiply with another factor of (meanweight_ion / k_B * (gamma-1)) */
+    double meanweight_ion =  4.0 / (8 - 5 * (1 - HYDROGEN_MASSFRAC)); /* mean weight in code units, assuming full ionization */
+    double u_to_temp = meanweight_ion * (GAMMA_DEFAULT-1.) * U_TO_TEMP_UNITS; /* for full ionization, assume gas has a monatomic ideal eos gamma=5/3 */
     /* Kappa_Spitzer definition taken from Zakamska & Narayan 2003 ( ApJ 582:162-169, Eq. (5) ) */
     double coulomb_log = 37.8; // Sarazin value (recommendation from PIC calculations) //
-    coefficient *= (1.84e-5 / coulomb_log * pow(meanweight_ion / k_B * GAMMA_MINUS1, 2.5) * erg / (s * deg * cm));
-    coefficient /= All.HubbleParam; // We also need one factor of 'h' to convert between internal units and cgs //
-    
+    double coefficient = (1.84e-5/coulomb_log) * pow(u_to_temp,3.5) * ((All.UnitTime_in_s*All.UnitTime_in_s*All.UnitTime_in_s) / (All.UnitLength_in_cm*All.UnitMass_in_g * All.HubbleParam*All.HubbleParam)); // ok, this multiplied by the specific energy (u_code)^(3/2) gives the diffusity of u_code, as needed (density term is included in said diffusivity)
 #ifdef CONDUCTION_SPITZER
     All.ConductionCoeff *= coefficient;
 #endif
 #ifdef VISCOSITY_BRAGINSKII
-    All.ShearViscosityCoeff *= 0.636396 * coefficient * sqrt(ELECTRONMASS / (PROTONMASS * 4.0 / (8 - 5 * (1 - HYDROGEN_MASSFRAC))));
-    // the viscosity coefficient eta is identical in these units up to the order-unity constant, and multiplied by sqrt[m_electron/m_ion] //
-    All.BulkViscosityCoeff = 0;
-    // no bulk viscosity in the Braginskii-Spitzer formulation //
+    All.ShearViscosityCoeff *= coefficient * 0.636396*sqrt(ELECTRONMASS/(PROTONMASS*meanweight_ion)); // the viscosity coefficient eta is identical in these units up to the order-unity constant, and multiplied by sqrt[m_electron/m_ion] //
+    All.BulkViscosityCoeff = 0; // no bulk viscosity in the Braginskii-Spitzer formulation //
 #endif
-    
     /* factor used for determining saturation */
-    All.ElectronFreePathFactor = 8 * pow(3.0, 1.5) * pow(GAMMA_MINUS1, 2) / pow(3 + 5 * HYDROGEN_MASSFRAC, 2)
+    All.ElectronFreePathFactor = 8 * pow(3.0, 1.5) * pow((GAMMA_DEFAULT-1), 2) / pow(3 + 5 * HYDROGEN_MASSFRAC, 2)
         / (1 + HYDROGEN_MASSFRAC) / sqrt(M_PI) / coulomb_log * pow(PROTONMASS, 3) / pow(ELECTRONCHARGE, 4)
-        / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam)
-        * pow(All.UnitPressure_in_cgs / All.UnitDensity_in_cgs, 2);
+        / (All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam) * pow(All.UnitPressure_in_cgs / All.UnitDensity_in_cgs, 2);
 
   /* If the above value is multiplied with u^2/rho in code units (with rho being the physical density), then
    * one gets the electron mean free path in centimeters. Since we want to compare this with another length
@@ -470,22 +537,37 @@ void open_outputfiles(void)
   MPI_Barrier(MPI_COMM_WORLD);
 
 #ifdef BLACK_HOLES
-//#ifndef IO_REDUCED_MODE  DAA-IO: BH_OUTPUT_MOREINFO overrides IO_REDUCED_MODE
-#if !defined(IO_REDUCED_MODE) || defined(BH_OUTPUT_MOREINFO)
-  /* Note: This is done by everyone */
+  /* Note: This is done by everyone, even if it might be empty */
   if(ThisTask == 0)
     {
       sprintf(buf, "%sblackhole_details", All.OutputDir);
       mkdir(buf, 02755);
     }
   MPI_Barrier(MPI_COMM_WORLD);
-
+#if !defined(IO_REDUCED_MODE) || defined(BH_OUTPUT_MOREINFO)
   sprintf(buf, "%sblackhole_details/blackhole_details_%d.txt", All.OutputDir, ThisTask);
   if(!(FdBlackHolesDetails = fopen(buf, mode)))
     {
       printf("error in opening file '%s'\n", buf);
       endrun(1);
     }
+#endif // no io-reduced, or more-info if
+#ifdef BH_OUTPUT_GASSWALLOW
+  sprintf(buf, "%sblackhole_details/bhswallow_%d.txt", All.OutputDir, ThisTask); 
+  if(!(FdBhSwallowDetails = fopen(buf, mode)))
+    {
+      printf("error in opening file '%s'\n", buf);
+      endrun(1);
+    }
+#endif // output-gas-swallow if
+#ifdef BH_OUTPUT_FORMATION_PROPERTIES
+  sprintf(buf, "%sblackhole_details/bhformation_%d.txt", All.OutputDir, ThisTask); 
+  if(!(FdBhFormationDetails = fopen(buf, mode)))
+    {
+      printf("error in opening file '%s'\n", buf);
+      endrun(1);
+    }
+#endif // output-gas-formation if
 #ifdef BH_OUTPUT_MOREINFO
   sprintf(buf, "%sblackhole_details/bhmergers_%d.txt", All.OutputDir, ThisTask); 
   if(!(FdBhMergerDetails = fopen(buf, mode)))
@@ -493,9 +575,16 @@ void open_outputfiles(void)
       printf("error in opening file '%s'\n", buf);
       endrun(1);
     }
-#endif
-#endif
-#endif
+#ifdef BH_WIND_KICK
+  sprintf(buf, "%sblackhole_details/bhwinds_%d.txt", All.OutputDir, ThisTask);
+  if(!(FdBhWindDetails = fopen(buf, mode)))
+    {
+      printf("error in opening file '%s'\n", buf);
+      endrun(1);
+    }
+#endif // bh-wind-kick if
+#endif // bh-output-more-info if
+#endif // black-holes if
 
   if(ThisTask != 0)		/* only the root processors writes to the log files */
     return;
@@ -541,66 +630,54 @@ void open_outputfiles(void)
         endrun(1);
     }
     fprintf(FdBalance, "\n");
-    fprintf(FdBalance, "Treewalk1      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWALK1],
-            CPU_SymbolImbalance[CPU_TREEWALK1]);
-    fprintf(FdBalance, "Treewalk2      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWALK2],
-            CPU_SymbolImbalance[CPU_TREEWALK2]);
-    fprintf(FdBalance, "Treewait1      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWAIT1],
-            CPU_SymbolImbalance[CPU_TREEWAIT1]);
-    fprintf(FdBalance, "Treewait2      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWAIT2],
-            CPU_SymbolImbalance[CPU_TREEWAIT2]);
-    fprintf(FdBalance, "Treesend       = '%c' / '%c'\n", CPU_Symbol[CPU_TREESEND],
-            CPU_SymbolImbalance[CPU_TREESEND]);
-    fprintf(FdBalance, "Treerecv       = '%c' / '%c'\n", CPU_Symbol[CPU_TREERECV],
-            CPU_SymbolImbalance[CPU_TREERECV]);
-    fprintf(FdBalance, "Treebuild      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEBUILD],
-            CPU_SymbolImbalance[CPU_TREEBUILD]);
-    fprintf(FdBalance, "Treeupdate     = '%c' / '%c'\n", CPU_Symbol[CPU_TREEUPDATE],
-            CPU_SymbolImbalance[CPU_TREEUPDATE]);
-    fprintf(FdBalance, "Treehmaxupdate = '%c' / '%c'\n", CPU_Symbol[CPU_TREEHMAXUPDATE],
-            CPU_SymbolImbalance[CPU_TREEHMAXUPDATE]);
-    fprintf(FdBalance, "Treemisc =       '%c' / '%c'\n", CPU_Symbol[CPU_TREEMISC],
-            CPU_SymbolImbalance[CPU_TREEMISC]);
-    fprintf(FdBalance, "Domain decomp  = '%c' / '%c'\n", CPU_Symbol[CPU_DOMAIN],
-            CPU_SymbolImbalance[CPU_DOMAIN]);
-    fprintf(FdBalance, "Density compute= '%c' / '%c'\n", CPU_Symbol[CPU_DENSCOMPUTE],
-            CPU_SymbolImbalance[CPU_DENSCOMPUTE]);
-    fprintf(FdBalance, "Density imbal  = '%c' / '%c'\n", CPU_Symbol[CPU_DENSWAIT],
-            CPU_SymbolImbalance[CPU_DENSWAIT]);
-    fprintf(FdBalance, "Density commu  = '%c' / '%c'\n", CPU_Symbol[CPU_DENSCOMM],
-            CPU_SymbolImbalance[CPU_DENSCOMM]);
-    fprintf(FdBalance, "Density misc   = '%c' / '%c'\n", CPU_Symbol[CPU_DENSMISC],
-            CPU_SymbolImbalance[CPU_DENSMISC]);
-    fprintf(FdBalance, "Hydro compute  = '%c' / '%c'\n", CPU_Symbol[CPU_HYDCOMPUTE],
-            CPU_SymbolImbalance[CPU_HYDCOMPUTE]);
-    fprintf(FdBalance, "Hydro imbalance= '%c' / '%c'\n", CPU_Symbol[CPU_HYDWAIT],
-            CPU_SymbolImbalance[CPU_HYDWAIT]);
-    fprintf(FdBalance, "Hydro comm     = '%c' / '%c'\n", CPU_Symbol[CPU_HYDCOMM],
-            CPU_SymbolImbalance[CPU_HYDCOMM]);
-    fprintf(FdBalance, "Hydro misc     = '%c' / '%c'\n", CPU_Symbol[CPU_HYDMISC],
-            CPU_SymbolImbalance[CPU_HYDMISC]);
-    fprintf(FdBalance, "Drifts         = '%c' / '%c'\n", CPU_Symbol[CPU_DRIFT], CPU_SymbolImbalance[CPU_DRIFT]);
-    fprintf(FdBalance, "Blackhole      = '%c' / '%c'\n", CPU_Symbol[CPU_BLACKHOLES],
-            CPU_SymbolImbalance[CPU_BLACKHOLES]);
-    fprintf(FdBalance, "Kicks          = '%c' / '%c'\n", CPU_Symbol[CPU_TIMELINE],
-            CPU_SymbolImbalance[CPU_TIMELINE]);
-    fprintf(FdBalance, "Potential      = '%c' / '%c'\n", CPU_Symbol[CPU_POTENTIAL],
-            CPU_SymbolImbalance[CPU_POTENTIAL]);
-    fprintf(FdBalance, "PM             = '%c' / '%c'\n", CPU_Symbol[CPU_MESH], CPU_SymbolImbalance[CPU_MESH]);
+    fprintf(FdBalance, "Treewalk1      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWALK1], CPU_SymbolImbalance[CPU_TREEWALK1]);
+    fprintf(FdBalance, "Treewalk2      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWALK2], CPU_SymbolImbalance[CPU_TREEWALK2]);
+    fprintf(FdBalance, "Treewait1      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWAIT1], CPU_SymbolImbalance[CPU_TREEWAIT1]);
+    fprintf(FdBalance, "Treewait2      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEWAIT2], CPU_SymbolImbalance[CPU_TREEWAIT2]);
+    fprintf(FdBalance, "Treesend       = '%c' / '%c'\n", CPU_Symbol[CPU_TREESEND], CPU_SymbolImbalance[CPU_TREESEND]);
+    fprintf(FdBalance, "Treerecv       = '%c' / '%c'\n", CPU_Symbol[CPU_TREERECV], CPU_SymbolImbalance[CPU_TREERECV]);
+    fprintf(FdBalance, "Treebuild      = '%c' / '%c'\n", CPU_Symbol[CPU_TREEBUILD], CPU_SymbolImbalance[CPU_TREEBUILD]);
+    fprintf(FdBalance, "Treehmaxupdate = '%c' / '%c'\n", CPU_Symbol[CPU_TREEHMAXUPDATE], CPU_SymbolImbalance[CPU_TREEHMAXUPDATE]);
+    fprintf(FdBalance, "Treemisc =       '%c' / '%c'\n", CPU_Symbol[CPU_TREEMISC], CPU_SymbolImbalance[CPU_TREEMISC]);
+    fprintf(FdBalance, "Domain decomp  = '%c' / '%c'\n", CPU_Symbol[CPU_DOMAIN], CPU_SymbolImbalance[CPU_DOMAIN]);
     fprintf(FdBalance, "Peano-Hilbert  = '%c' / '%c'\n", CPU_Symbol[CPU_PEANO], CPU_SymbolImbalance[CPU_PEANO]);
-#ifdef COOLING
-    fprintf(FdBalance, "Cooling & SFR  = '%c' / '%c'\n", CPU_Symbol[CPU_COOLINGSFR],
-            CPU_SymbolImbalance[CPU_COOLINGSFR]);
-#endif
-    fprintf(FdBalance, "Snapshot dump  = '%c' / '%c'\n", CPU_Symbol[CPU_SNAPSHOT],
-            CPU_SymbolImbalance[CPU_SNAPSHOT]);
-#ifdef FOF
-    fprintf(FdBalance, "FoF            = '%c' / '%c'\n", CPU_Symbol[CPU_FOF], CPU_SymbolImbalance[CPU_FOF]);
-#endif
+    fprintf(FdBalance, "Density compute= '%c' / '%c'\n", CPU_Symbol[CPU_DENSCOMPUTE], CPU_SymbolImbalance[CPU_DENSCOMPUTE]);
+    fprintf(FdBalance, "Density imbal  = '%c' / '%c'\n", CPU_Symbol[CPU_DENSWAIT], CPU_SymbolImbalance[CPU_DENSWAIT]);
+    fprintf(FdBalance, "Density commu  = '%c' / '%c'\n", CPU_Symbol[CPU_DENSCOMM], CPU_SymbolImbalance[CPU_DENSCOMM]);
+    fprintf(FdBalance, "Density misc   = '%c' / '%c'\n", CPU_Symbol[CPU_DENSMISC], CPU_SymbolImbalance[CPU_DENSMISC]);
+    fprintf(FdBalance, "Hydro compute  = '%c' / '%c'\n", CPU_Symbol[CPU_HYDCOMPUTE], CPU_SymbolImbalance[CPU_HYDCOMPUTE]);
+    fprintf(FdBalance, "Hydro imbalance= '%c' / '%c'\n", CPU_Symbol[CPU_HYDWAIT], CPU_SymbolImbalance[CPU_HYDWAIT]);
+    fprintf(FdBalance, "Hydro comm     = '%c' / '%c'\n", CPU_Symbol[CPU_HYDCOMM], CPU_SymbolImbalance[CPU_HYDCOMM]);
+    fprintf(FdBalance, "Hydro misc     = '%c' / '%c'\n", CPU_Symbol[CPU_HYDMISC], CPU_SymbolImbalance[CPU_HYDMISC]);
+    fprintf(FdBalance, "Drifts         = '%c' / '%c'\n", CPU_Symbol[CPU_DRIFT], CPU_SymbolImbalance[CPU_DRIFT]);
+    fprintf(FdBalance, "Kicks          = '%c' / '%c'\n", CPU_Symbol[CPU_TIMELINE], CPU_SymbolImbalance[CPU_TIMELINE]);
+    fprintf(FdBalance, "Potential      = '%c' / '%c'\n", CPU_Symbol[CPU_POTENTIAL], CPU_SymbolImbalance[CPU_POTENTIAL]);
+    fprintf(FdBalance, "PM-gravity     = '%c' / '%c'\n", CPU_Symbol[CPU_MESH], CPU_SymbolImbalance[CPU_MESH]);
+    fprintf(FdBalance, "Snapshot dump  = '%c' / '%c'\n", CPU_Symbol[CPU_SNAPSHOT], CPU_SymbolImbalance[CPU_SNAPSHOT]);
+    fprintf(FdBalance, "Blackhole      = '%c' / '%c'\n", CPU_Symbol[CPU_BLACKHOLES], CPU_SymbolImbalance[CPU_BLACKHOLES]);
+    fprintf(FdBalance, "Cooling & SFR  = '%c' / '%c'\n", CPU_Symbol[CPU_COOLINGSFR], CPU_SymbolImbalance[CPU_COOLINGSFR]);
+    fprintf(FdBalance, "Coolimbal check= '%c' / '%c'\n", CPU_Symbol[CPU_COOLSFRIMBAL], CPU_SymbolImbalance[CPU_COOLSFRIMBAL]);
+    fprintf(FdBalance, "FoF & subfind  = '%c' / '%c'\n", CPU_Symbol[CPU_FOF], CPU_SymbolImbalance[CPU_FOF]);
+    fprintf(FdBalance, "Grain/PIC part = '%c' / '%c'\n", CPU_Symbol[CPU_DRAGFORCE], CPU_SymbolImbalance[CPU_DRAGFORCE]);
+    fprintf(FdBalance, "Mech/Thermal FB= '%c' / '%c'\n", CPU_Symbol[CPU_SNIIHEATING], CPU_SymbolImbalance[CPU_SNIIHEATING]);
+    fprintf(FdBalance, "HII-module     = '%c' / '%c'\n", CPU_Symbol[CPU_HIIHEATING], CPU_SymbolImbalance[CPU_HIIHEATING]);
+    fprintf(FdBalance, "Local wind kick= '%c' / '%c'\n", CPU_Symbol[CPU_LOCALWIND], CPU_SymbolImbalance[CPU_LOCALWIND]);
+    fprintf(FdBalance, "RHD-nonfluxops = '%c' / '%c'\n", CPU_Symbol[CPU_RTNONFLUXOPS], CPU_SymbolImbalance[CPU_RTNONFLUXOPS]);
+    fprintf(FdBalance, "AGS-nongas-comp= '%c' / '%c'\n", CPU_Symbol[CPU_AGSDENSCOMPUTE], CPU_SymbolImbalance[CPU_AGSDENSCOMPUTE]);
+    fprintf(FdBalance, "AGS-imbal      = '%c' / '%c'\n", CPU_Symbol[CPU_AGSDENSWAIT], CPU_SymbolImbalance[CPU_AGSDENSWAIT]);
+    fprintf(FdBalance, "AGS-comm       = '%c' / '%c'\n", CPU_Symbol[CPU_AGSDENSCOMM], CPU_SymbolImbalance[CPU_AGSDENSCOMM]);
+    fprintf(FdBalance, "AGS-misc       = '%c' / '%c'\n", CPU_Symbol[CPU_AGSDENSMISC], CPU_SymbolImbalance[CPU_AGSDENSMISC]);
+    fprintf(FdBalance, "DynDiffusn-comp= '%c' / '%c'\n", CPU_Symbol[CPU_DYNDIFFCOMPUTE], CPU_SymbolImbalance[CPU_DYNDIFFCOMPUTE]);
+    fprintf(FdBalance, "DynDiffusn-imbl= '%c' / '%c'\n", CPU_Symbol[CPU_DYNDIFFWAIT], CPU_SymbolImbalance[CPU_DYNDIFFWAIT]);
+    fprintf(FdBalance, "DynDiffusn-comm= '%c' / '%c'\n", CPU_Symbol[CPU_DYNDIFFCOMM], CPU_SymbolImbalance[CPU_DYNDIFFCOMM]);
+    fprintf(FdBalance, "DynDiffusn-misc= '%c' / '%c'\n", CPU_Symbol[CPU_DYNDIFFMISC], CPU_SymbolImbalance[CPU_DYNDIFFMISC]);
+    fprintf(FdBalance, "MultiDiff-comp = '%c' / '%c'\n", CPU_Symbol[CPU_IMPROVDIFFCOMPUTE], CPU_SymbolImbalance[CPU_IMPROVDIFFCOMPUTE]);
+    fprintf(FdBalance, "MultiDiff-imbl = '%c' / '%c'\n", CPU_Symbol[CPU_IMPROVDIFFWAIT], CPU_SymbolImbalance[CPU_IMPROVDIFFWAIT]);
+    fprintf(FdBalance, "MultiDiff-comm = '%c' / '%c'\n", CPU_Symbol[CPU_IMPROVDIFFCOMM], CPU_SymbolImbalance[CPU_IMPROVDIFFCOMM]);
+    fprintf(FdBalance, "MultiDiff-misc = '%c' / '%c'\n", CPU_Symbol[CPU_IMPROVDIFFMISC], CPU_SymbolImbalance[CPU_IMPROVDIFFMISC]);
     fprintf(FdBalance, "Miscellaneous  = '%c' / '%c'\n", CPU_Symbol[CPU_MISC], CPU_SymbolImbalance[CPU_MISC]);
     fprintf(FdBalance, "\n");
 #endif
-
 
 
 #ifdef GALSF
@@ -621,8 +698,15 @@ void open_outputfiles(void)
         endrun(1);
     }  
 #endif
-    
-    
+
+#if defined(RT_CHEM_PHOTOION) && !defined(IO_REDUCED_MODE)
+  sprintf(buf, "%s%s", All.OutputDir, "rt_photoion_chem.txt");
+  if(!(FdRad = fopen(buf, mode)))
+    {
+      printf("error in opening file '%s'\n", buf);
+      endrun(1);
+    }
+#endif
 
 #ifdef BLACK_HOLES
   sprintf(buf, "%s%s", All.OutputDir, "blackholes.txt");
@@ -695,6 +779,7 @@ void read_parameter_file(char *fname)
   int id[MAXTAGS];
   void *addr[MAXTAGS];
   char tag[MAXTAGS][50];
+  char alternate_tag[MAXTAGS][50];
   int pnum, errorFlag = 0;
 
   if(sizeof(long long) != 8)
@@ -729,102 +814,134 @@ void read_parameter_file(char *fname)
   if(ThisTask == 0)		/* read parameter file on process 0 */
     {
       nt = 0;
+      for(j=0;j<MAXTAGS;j++) {strcpy(alternate_tag[nt], "-null[invalid_tag_name]-");}
 
       strcpy(tag[nt], "InitCondFile");
+      strcpy(alternate_tag[nt], "Initial_Conditions_File");
       addr[nt] = All.InitCondFile;
       id[nt++] = STRING;
 
       strcpy(tag[nt], "OutputDir");
+      strcpy(alternate_tag[nt], "Output_Directory");
       addr[nt] = All.OutputDir;
       id[nt++] = STRING;
 
       strcpy(tag[nt], "SnapshotFileBase");
+      strcpy(alternate_tag[nt], "Snapshot_Filename_Base");
       addr[nt] = All.SnapshotFileBase;
       id[nt++] = STRING;
 
       strcpy(tag[nt], "RestartFile");
+      strcpy(alternate_tag[nt], "Restart_Filename_Base");
       addr[nt] = All.RestartFile;
       id[nt++] = STRING;
 
+#ifdef DEVELOPER_MODE
+      strcpy(tag[nt], "ResubmitOn");
+      addr[nt] = &All.ResubmitOn;
+      id[nt++] = INT;
+
       strcpy(tag[nt], "ResubmitCommand");
+      strcpy(alternate_tag[nt], "Shell_Resubmission_Command");
       addr[nt] = All.ResubmitCommand;
       id[nt++] = STRING;
-
+#endif
+        
       strcpy(tag[nt], "OutputListFilename");
+      strcpy(alternate_tag[nt], "Snapshot_Times_Table_Filename");
       addr[nt] = All.OutputListFilename;
       id[nt++] = STRING;
 
       strcpy(tag[nt], "OutputListOn");
+      strcpy(alternate_tag[nt], "Use_Tabulated_Snapshot_Times");
       addr[nt] = &All.OutputListOn;
       id[nt++] = INT;
 
       strcpy(tag[nt], "Omega0");
+      strcpy(alternate_tag[nt], "Omega_Matter");
       addr[nt] = &All.Omega0;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "OmegaBaryon");
+      strcpy(alternate_tag[nt], "Omega_Baryon");
       addr[nt] = &All.OmegaBaryon;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "OmegaLambda");
+      strcpy(alternate_tag[nt], "Omega_Lambda");
       addr[nt] = &All.OmegaLambda;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "HubbleParam");
+      strcpy(alternate_tag[nt], "Hubble_Param_Little_h");
       addr[nt] = &All.HubbleParam;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "BoxSize");
+      strcpy(alternate_tag[nt], "Box_Size_In_Code_Units");
       addr[nt] = &All.BoxSize;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "MaxMemSize");
+      strcpy(alternate_tag[nt], "Max_Memory_Per_MPI_Task_in_MB");
       addr[nt] = &All.MaxMemSize;
       id[nt++] = INT;
 
       strcpy(tag[nt], "TimeOfFirstSnapshot");
+      strcpy(alternate_tag[nt], "Simulation_Time_of_First_Snapshot");
       addr[nt] = &All.TimeOfFirstSnapshot;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "CpuTimeBetRestartFile");
+      strcpy(alternate_tag[nt], "Walltime_in_Seconds_Between_Restartfiles");
       addr[nt] = &All.CpuTimeBetRestartFile;
       id[nt++] = REAL;
 
+#ifdef DEVELOPER_MODE
       strcpy(tag[nt], "TimeBetStatistics");
       addr[nt] = &All.TimeBetStatistics;
       id[nt++] = REAL;
-
+#endif
+        
       strcpy(tag[nt], "TimeBegin");
+      strcpy(alternate_tag[nt], "Time_at_ICs_Begin");
       addr[nt] = &All.TimeBegin;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "TimeMax");
+      strcpy(alternate_tag[nt], "Time_at_End_of_Simulation");
       addr[nt] = &All.TimeMax;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "TimeBetSnapshot");
+      strcpy(alternate_tag[nt], "Time_Between_Snapshots");
       addr[nt] = &All.TimeBetSnapshot;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "UnitVelocity_in_cm_per_s");
+      strcpy(alternate_tag[nt], "UnitVelocity_in_cm_per_seconds");
       addr[nt] = &All.UnitVelocity_in_cm_per_s;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "UnitLength_in_cm");
+      strcpy(alternate_tag[nt], "UnitLength_in_cms");
       addr[nt] = &All.UnitLength_in_cm;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "UnitMass_in_g");
+      strcpy(alternate_tag[nt], "UnitMass_in_grams");
       addr[nt] = &All.UnitMass_in_g;
       id[nt++] = REAL;
 
 #ifdef MAGNETIC
       strcpy(tag[nt], "UnitMagneticField_in_gauss");
+      strcpy(alternate_tag[nt], "UnitMagneticField_in_Gauss_for_ICSnapshotIO");
       addr[nt] = &All.UnitMagneticField_in_gauss;
       id[nt++] = REAL;
 #endif
 
       strcpy(tag[nt], "TreeDomainUpdateFrequency");
+      strcpy(alternate_tag[nt], "DomainTreeRebuild_ActiveFractionThreshold");
       addr[nt] = &All.TreeDomainUpdateFrequency;
       id[nt++] = REAL;
 
@@ -908,7 +1025,7 @@ void read_parameter_file(char *fname)
         addr[nt] = &All.Vertical_Grain_Accel_Angle;
         id[nt++] = REAL;
 #endif
-
+#if !defined(PIC_MHD) || defined(GRAIN_FLUID_AND_PIC_BOTH_DEFINED)
         strcpy(tag[nt],"Grain_Internal_Density");
         addr[nt] = &All.Grain_Internal_Density;
         id[nt++] = REAL;
@@ -925,13 +1042,22 @@ void read_parameter_file(char *fname)
         addr[nt] = &All.Grain_Size_Spectrum_Powerlaw;
         id[nt++] = REAL;
 #endif
-        
+#endif
+
+#ifdef PIC_MHD
+        strcpy(tag[nt],"PIC_Charge_to_Mass_Ratio");
+        addr[nt] = &All.PIC_Charge_to_Mass_Ratio;
+        id[nt++] = REAL;
+#endif
+
 #if defined(COOL_METAL_LINES_BY_SPECIES) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_MECHANICAL) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF_FB_THERMAL)
         strcpy(tag[nt],"InitMetallicity");
+        strcpy(alternate_tag[nt],"Initial_Metallicity");
         addr[nt] = &All.InitMetallicityinSolar;
         id[nt++] = REAL;
         
         strcpy(tag[nt],"InitStellarAge");
+        strcpy(alternate_tag[nt],"Initial_StellarAge_NonTypeFourStars");
         addr[nt] = &All.InitStellarAgeinGyr;
         id[nt++] = REAL;
 #endif
@@ -940,35 +1066,85 @@ void read_parameter_file(char *fname)
         
 
 
+#ifdef RT_LEBRON
+        strcpy(tag[nt], "PhotonMomentum_Coupled_Fraction");
+        addr[nt] = &All.PhotonMomentum_Coupled_Fraction;
+        id[nt++] = REAL;
+#endif
         
 
         
         
+#ifdef DM_SIDM
+#ifdef GRAIN_COLLISIONS
+        strcpy(tag[nt], "Grain_InteractionRenormalization");
+        addr[nt] = &All.DM_InteractionCrossSection;
+        id[nt++] = REAL;
+        
+        strcpy(tag[nt], "Grain_DissipationFactor");
+        addr[nt] = &All.DM_DissipationFactor;
+        id[nt++] = REAL;
+        
+        strcpy(tag[nt], "Grain_KickPerCollision");
+        addr[nt] = &All.DM_KickPerCollision;
+        id[nt++] = REAL;
+        
+        strcpy(tag[nt], "Grain_InteractionVelocityScale");
+        addr[nt] = &All.DM_InteractionVelocityScale;
+        id[nt++] = REAL;
+#else
+        strcpy(tag[nt], "DM_InteractionCrossSection");
+        addr[nt] = &All.DM_InteractionCrossSection;
+        id[nt++] = REAL;
 
+        strcpy(tag[nt], "DM_DissipationFactor");
+        addr[nt] = &All.DM_DissipationFactor;
+        id[nt++] = REAL;
 
+        strcpy(tag[nt], "DM_KickPerCollision");
+        addr[nt] = &All.DM_KickPerCollision;
+        id[nt++] = REAL;
+
+        strcpy(tag[nt], "DM_InteractionVelocityScale");
+        addr[nt] = &All.DM_InteractionVelocityScale;
+        id[nt++] = REAL;
+#endif
+#endif
+        
 
         strcpy(tag[nt], "MinGasHsmlFractional");
+        strcpy(alternate_tag[nt], "Minimum_Gas_KernelSize_RelativetoSoftening");
         addr[nt] = &All.MinGasHsmlFractional;
         id[nt++] = REAL;
         
         strcpy(tag[nt], "MaxHsml");
+        strcpy(alternate_tag[nt], "Maximum_KernelSize_CodeUnits");
         addr[nt] = &All.MaxHsml;
         id[nt++] = REAL;
         
         strcpy(tag[nt], "MaxSizeTimestep");
+        strcpy(alternate_tag[nt], "Maximum_Timestep_Allowed");
         addr[nt] = &All.MaxSizeTimestep;
         id[nt++] = REAL;
         
         strcpy(tag[nt], "MinSizeTimestep");
+        strcpy(alternate_tag[nt], "Minimum_Timestep_Allowed");
         addr[nt] = &All.MinSizeTimestep;
         id[nt++] = REAL;
         
         
         strcpy(tag[nt], "DesNumNgb");
+        strcpy(alternate_tag[nt], "Effective_Kernel_NeighborNumber");
         addr[nt] = &All.DesNumNgb;
         id[nt++] = REAL;
 
 
+#ifdef SUBFIND
+      strcpy(tag[nt], "DesLinkNgb");
+      strcpy(alternate_tag[nt], "Subfind_FOFLink_NeighborNumber");
+      addr[nt] = &All.DesLinkNgb;
+      id[nt++] = INT;
+#endif
 
 #ifdef DEVELOPER_MODE
         strcpy(tag[nt], "MaxNumNgbDeviation");
@@ -977,27 +1153,28 @@ void read_parameter_file(char *fname)
 #endif
         
       strcpy(tag[nt], "ComovingIntegrationOn");
+      strcpy(alternate_tag[nt], "Cosmological_Simulation_On");
       addr[nt] = &All.ComovingIntegrationOn;
       id[nt++] = INT;
 
       strcpy(tag[nt], "ICFormat");
+      strcpy(alternate_tag[nt], "Initial_Conditions_Format");
       addr[nt] = &All.ICFormat;
       id[nt++] = INT;
 
       strcpy(tag[nt], "SnapFormat");
+      strcpy(alternate_tag[nt], "Snapshot_Format");
       addr[nt] = &All.SnapFormat;
       id[nt++] = INT;
 
       strcpy(tag[nt], "NumFilesPerSnapshot");
+      strcpy(alternate_tag[nt], "Number_of_Files_per_Snapshot");
       addr[nt] = &All.NumFilesPerSnapshot;
       id[nt++] = INT;
 
       strcpy(tag[nt], "NumFilesWrittenInParallel");
+      strcpy(alternate_tag[nt], "Number_of_Files_Written_in_Parallel");
       addr[nt] = &All.NumFilesWrittenInParallel;
-      id[nt++] = INT;
-
-      strcpy(tag[nt], "ResubmitOn");
-      addr[nt] = &All.ResubmitOn;
       id[nt++] = INT;
 
 #ifdef COOL_GRACKLE
@@ -1007,77 +1184,104 @@ void read_parameter_file(char *fname)
 #endif
         
       strcpy(tag[nt], "TimeLimitCPU");
+      strcpy(alternate_tag[nt], "MaxSimulationWallTime_in_Seconds");
       addr[nt] = &All.TimeLimitCPU;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningHalo");
+      strcpy(alternate_tag[nt], "Softening_Type1");
       addr[nt] = &All.SofteningHalo;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningDisk");
+      strcpy(alternate_tag[nt], "Softening_Type2");
       addr[nt] = &All.SofteningDisk;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningBulge");
+      strcpy(alternate_tag[nt], "Softening_Type3");
       addr[nt] = &All.SofteningBulge;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningGas");
+      strcpy(alternate_tag[nt], "Softening_Type0");
       addr[nt] = &All.SofteningGas;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningStars");
+      strcpy(alternate_tag[nt], "Softening_Type4");
       addr[nt] = &All.SofteningStars;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningBndry");
+      strcpy(alternate_tag[nt], "Softening_Type5");
       addr[nt] = &All.SofteningBndry;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningHaloMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type1_MaxPhysLimit");
       addr[nt] = &All.SofteningHaloMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningDiskMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type2_MaxPhysLimit");
       addr[nt] = &All.SofteningDiskMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningBulgeMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type3_MaxPhysLimit");
       addr[nt] = &All.SofteningBulgeMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningGasMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type0_MaxPhysLimit");
       addr[nt] = &All.SofteningGasMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningStarsMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type4_MaxPhysLimit");
       addr[nt] = &All.SofteningStarsMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "SofteningBndryMaxPhys");
+      strcpy(alternate_tag[nt], "Softening_Type5_MaxPhysLimit");
       addr[nt] = &All.SofteningBndryMaxPhys;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "BufferSize");
+      strcpy(alternate_tag[nt], "MPI_Buffersize_in_MB");
       addr[nt] = &All.BufferSize;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "PartAllocFactor");
+      strcpy(alternate_tag[nt], "ParticleNumberMemoryImbalance_Limit");
       addr[nt] = &All.PartAllocFactor;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "GravityConstantInternal");
+      strcpy(alternate_tag[nt], "GravityConstant_SetByHand_inCodeUnits");
       addr[nt] = &All.GravityConstantInternal;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "InitGasTemp");
+      strcpy(alternate_tag[nt], "Initial_Gas_Temperature");
       addr[nt] = &All.InitGasTemp;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "MinGasTemp");
+      strcpy(alternate_tag[nt], "Minimum_Gas_Temperature");
       addr[nt] = &All.MinGasTemp;
       id[nt++] = REAL;
 
+#ifdef GDE_DISTORTIONTENSOR
+      strcpy(tag[nt], "TidalCorrection");
+      addr[nt] = &All.TidalCorrection;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "DM_velocity_dispersion");
+      addr[nt] = &All.DM_velocity_dispersion;
+      id[nt++] = REAL;
+#endif
 #ifdef DM_SCALARFIELD_SCREENING
       strcpy(tag[nt], "ScalarBeta");
       addr[nt] = &All.ScalarBeta;
@@ -1102,13 +1306,12 @@ void read_parameter_file(char *fname)
       addr[nt] = &All.TimeBetOnTheFlyFoF;
       id[nt++] = REAL;
 #endif
-        
 
 #ifdef BLACK_HOLES
         strcpy(tag[nt], "BlackHoleAccretionFactor");
         addr[nt] = &All.BlackHoleAccretionFactor;
         id[nt++] = REAL;
-        
+
         strcpy(tag[nt], "BlackHoleEddingtonFactor");
         addr[nt] = &All.BlackHoleEddingtonFactor;
         id[nt++] = REAL;
@@ -1120,7 +1323,7 @@ void read_parameter_file(char *fname)
         strcpy(tag[nt], "BlackHoleNgbFactor");
         addr[nt] = &All.BlackHoleNgbFactor;
         id[nt++] = REAL;
-        
+
         strcpy(tag[nt], "BlackHoleMaxAccretionRadius");
         addr[nt] = &All.BlackHoleMaxAccretionRadius;
         id[nt++] = REAL;
@@ -1141,6 +1344,12 @@ void read_parameter_file(char *fname)
         strcpy(tag[nt], "SeedBlackHoleMinRedshift");
         addr[nt] = &All.SeedBlackHoleMinRedshift;
         id[nt++] = REAL;
+        
+#ifdef BH_SEED_FROM_LOCALGAS
+        strcpy(tag[nt], "SeedBlackHolePerUnitMass");
+        addr[nt] = &All.SeedBlackHolePerUnitMass;
+        id[nt++] = REAL;
+#endif
 #endif
         
 #ifdef BH_ALPHADISK_ACCRETION
@@ -1155,7 +1364,7 @@ void read_parameter_file(char *fname)
         id[nt++] = REAL;
 #endif
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_X) || defined(FLAG_NOT_IN_PUBLIC_CODE)
+#if defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK) || defined(FLAG_NOT_IN_PUBLIC_CODE)
         strcpy(tag[nt],"BAL_f_accretion");
         addr[nt] = &All.BAL_f_accretion;
         id[nt++] = REAL;
@@ -1164,6 +1373,13 @@ void read_parameter_file(char *fname)
         addr[nt] = &All.BAL_v_outflow;
         id[nt++] = REAL;
 #endif
+        
+#if defined(BH_COSMIC_RAYS)
+        strcpy(tag[nt],"BH_CosmicRay_Injection_Efficiency");
+        addr[nt] = &All.BH_CosmicRay_Injection_Efficiency;
+        id[nt++] = REAL;
+#endif
+        
 
 
 
@@ -1206,7 +1422,65 @@ void read_parameter_file(char *fname)
       addr[nt] = &All.TempClouds;
       id[nt++] = REAL;
 #endif
-        
+
+#ifdef GALSF_EQS_POLYTROP
+      /*it is not clear we need Generations*/
+      strcpy(tag[nt], "Generations");
+      addr[nt] = &All.Generations;
+      id[nt++] = INT;
+
+      strcpy(tag[nt], "SF_EOSGammaEffective");
+      addr[nt] = &All.SF_EOSGammaEffective;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSMinPhysDens_HpCM3");
+      addr[nt] = &All.SF_EOSMinPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSMinOverDens");
+      addr[nt] = &All.SF_EOSMinOverDens;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSEnergyAtThreshold_ERG");
+      addr[nt] = &All.SF_EOSEnergyAtThreshold_ERG;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_SchmidtLawCoeff_MSUNpYRpKPC2");
+      addr[nt] = &All.SF_SchmidtLawCoeff_MSUNpYRpKPC2;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_SchmidtLawExponent");
+      addr[nt] = &All.SF_SchmidtLawExponent;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_EOSTempThreshMargin_DEX");
+      addr[nt] = &All.SF_EOSTempThreshMargin_DEX;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "GasFraction");
+      addr[nt] = &All.GasFraction;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxPhysDensOn");
+      addr[nt] = &All.SF_THRESH_MaxPhysDensOn;
+      id[nt++] = INT;
+
+      strcpy(tag[nt], "SF_THRESH_MinOverDens");
+      addr[nt] = &All.SF_THRESH_MinOverDens;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MinPhysDens_HpCM3");
+      addr[nt] = &All.SF_THRESH_MinPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxPhysDens_HpCM3");
+      addr[nt] = &All.SF_THRESH_MaxPhysDens_HpCM3;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "SF_THRESH_MaxTemp_K");
+      addr[nt] = &All.SF_THRESH_MaxTemp_K;
+      id[nt++] = REAL;
+#endif //GALSF_EQS_POLYTROP 
         
 #ifdef GALSF_SUBGRID_WINDS
       strcpy(tag[nt], "WindEfficiency");
@@ -1269,6 +1543,24 @@ void read_parameter_file(char *fname)
       strcpy(tag[nt], "TurbDiffusionCoefficient");
       addr[nt] = &All.TurbDiffusion_Coefficient;
       id[nt++] = REAL;
+
+#ifdef TURB_DIFF_DYNAMIC
+      strcpy(tag[nt], "TurbDynamicDiffFac");
+      addr[nt] = &All.TurbDynamicDiffFac;
+      id[nt++] = REAL;
+        /*
+      strcpy(tag[nt], "TurbDynamicDiffIterations");
+      addr[nt] = &All.TurbDynamicDiffIterations;
+      id[nt++] = INT;
+         */
+      strcpy(tag[nt], "TurbDynamicDiffSmoothing");
+      addr[nt] = &All.TurbDynamicDiffSmoothing;
+      id[nt++] = REAL;
+
+      strcpy(tag[nt], "TurbDynamicDiffMax");
+      addr[nt] = &All.TurbDynamicDiffMax;
+      id[nt++] = REAL;
+#endif
 #endif
 
 
@@ -1292,14 +1584,17 @@ void read_parameter_file(char *fname)
 #ifdef MAGNETIC
 #ifdef MHD_B_SET_IN_PARAMS
       strcpy(tag[nt], "BiniX");
+      strcpy(alternate_tag[nt], "B_initialvalue_x");
       addr[nt] = &All.BiniX;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "BiniY");
+      strcpy(alternate_tag[nt], "B_initialvalue_y");
       addr[nt] = &All.BiniY;
       id[nt++] = REAL;
 
       strcpy(tag[nt], "BiniZ");
+      strcpy(alternate_tag[nt], "B_initialvalue_z");
       addr[nt] = &All.BiniZ;
       id[nt++] = REAL;
 #endif
@@ -1365,9 +1660,19 @@ void read_parameter_file(char *fname)
         
         
 
+#if defined(RT_CHEM_PHOTOION) && !(defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(GALSF))
+        strcpy(tag[nt], "IonizingLuminosityPerSolarMass_cgs");
+        addr[nt] = &All.IonizingLuminosityPerSolarMass_cgs;
+        id[nt++] = REAL;
+        
+        strcpy(tag[nt], "star_Teff");
+        addr[nt] = &All.star_Teff;
+        id[nt++] = REAL;
+#endif
 
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
         strcpy(tag[nt], "AGS_DesNumNgb");
+        strcpy(alternate_tag[nt], "AdaptGravSoft_Effective_NeighborNumber");
         addr[nt] = &All.AGS_DesNumNgb;
         id[nt++] = REAL;
         
@@ -1378,6 +1683,11 @@ void read_parameter_file(char *fname)
 #endif
 #endif
 
+#ifdef DM_FUZZY
+        strcpy(tag[nt], "FuzzyDM_Mass_in_eV");
+        addr[nt] = &All.ScalarField_hbar_over_mass;
+        id[nt++] = REAL;
+#endif
         
 #ifdef TURB_DRIVING
         
@@ -1386,10 +1696,6 @@ void read_parameter_file(char *fname)
         addr[nt] = &All.TimeBetTurbSpectrum;
         id[nt++] = REAL;
 #endif
-        
-        strcpy(tag[nt], "IsoSoundSpeed");  // initializes gas sound speed in box to this value
-        addr[nt] = &All.IsoSoundSpeed;
-        id[nt++] = REAL;
         
         strcpy(tag[nt], "ST_decay"); // decay time for driving-mode phase correlations
         addr[nt] = &All.StDecay;
@@ -1487,7 +1793,7 @@ void read_parameter_file(char *fname)
                         continue;
                     
                     for(i = 0, j = -1; i < nt; i++)
-                        if(strcmp(buf1, tag[i]) == 0)
+                        if((strcmp(buf1, tag[i]) == 0) || (strcmp(buf1, alternate_tag[i]) == 0))
                         {
                             j = i;
                             tag[i][0] = 0;
@@ -1500,28 +1806,27 @@ void read_parameter_file(char *fname)
                         {
                             case REAL:
                                 *((double *) addr[j]) = atof(buf2);
-                                fprintf(fdout, "%-35s%g\n", buf1, *((double *) addr[j]));
-                                fprintf(stdout, "%-35s%g\n", buf1, *((double *) addr[j]));
+                                fprintf(fdout, "%-50s%g\n", buf1, *((double *) addr[j]));
+                                fprintf(stdout, "%-50s%g\n", buf1, *((double *) addr[j]));
                                 break;
                             case STRING:
                                 strcpy((char *) addr[j], buf2);
-                                fprintf(fdout, "%-35s%s\n", buf1, buf2);
-                                fprintf(stdout, "%-35s%s\n", buf1, buf2);
+                                fprintf(fdout, "%-50s%s\n", buf1, buf2);
+                                fprintf(stdout, "%-50s%s\n", buf1, buf2);
                                 break;
                             case INT:
                                 *((int *) addr[j]) = atoi(buf2);
-                                fprintf(fdout, "%-35s%d\n", buf1, *((int *) addr[j]));
-                                fprintf(stdout, "%-35s%d\n", buf1, *((int *) addr[j]));
+                                fprintf(fdout, "%-50s%d\n", buf1, *((int *) addr[j]));
+                                fprintf(stdout, "%-50s%d\n", buf1, *((int *) addr[j]));
                                 break;
                         }
                     }
                     else
                     {
 #ifdef ALLOWEXTRAPARAMS
-                        fprintf(stdout, "WARNING from file %s:   Tag '%s' ignored !\n", fname, buf1);
+                        fprintf(stdout, "Possible warning to be aware of from file %s:   Tag '%s' was specified, but it is being ignored -- make sure this is intended!\n", fname, buf1);
 #else
-                        fprintf(stdout, "Error in file %s:   Tag '%s' not allowed or multiple defined.\n",
-                                fname, buf1);
+                        fprintf(stdout, "Error in file %s:   Tag '%s' not allowed or multiple defined.\n", fname, buf1);
                         errorFlag = 1;
 #endif
                     }
@@ -1531,17 +1836,13 @@ void read_parameter_file(char *fname)
                 printf("\n");
                 
                 i = strlen(All.OutputDir);
-                if(i > 0)
-                    if(All.OutputDir[i - 1] != '/')
-                        strcat(All.OutputDir, "/");
+                if(i > 0) {if(All.OutputDir[i - 1] != '/') {strcat(All.OutputDir, "/");}}
                 
                 sprintf(buf1, "%s%s", fname, "-usedvalues");
                 sprintf(buf2, "%s%s", All.OutputDir, "parameters-usedvalues");
                 sprintf(buf3, "cp %s %s", buf1, buf2);
 #ifndef NOCALLSOFSYSTEM
-                int ret;
-                
-                ret = system(buf3);
+                int ret; ret = system(buf3);
 #endif
             }
         }
@@ -1556,15 +1857,52 @@ void read_parameter_file(char *fname)
         {
             if(*tag[i])
             {
-                printf("Error. I miss a value for tag '%s' in parameter file '%s'.\n", tag[i], fname);
+                if(strcmp("RestartFile",tag[i])==0) {strcpy((char *)addr[i],"restart"); printf("Tag %s (%s) not set in parameter file: defaulting to value = 'restart' \n",tag[i],alternate_tag[i]); continue;}
+                if(strcmp("SnapshotFileBase",tag[i])==0) {strcpy((char *)addr[i],"snapshot"); printf("Tag %s (%s) not set in parameter file: defaulting to value = 'snapshot' \n",tag[i],alternate_tag[i]); continue;}
+                if(All.ComovingIntegrationOn==0)
+                {
+                    if(strcmp("Omega0",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to [non-cosmological] value (assuming integration in flat non-expanding space with physical units) = %g \n",tag[i],alternate_tag[i],All.Omega0); continue;}
+                    if(strcmp("OmegaLambda",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to [non-cosmological] value (assuming integration in flat non-expanding space with physical units) = %g \n",tag[i],alternate_tag[i],All.OmegaLambda); continue;}
+                    if(strcmp("OmegaBaryon",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to [non-cosmological] value (assuming integration in flat non-expanding space with physical units) = %g \n",tag[i],alternate_tag[i],All.OmegaBaryon); continue;}
+                    if(strcmp("HubbleParam",tag[i])==0) {*((double *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: defaulting to [non-cosmological] value (assuming integration in flat non-expanding space with physical units) = %g \n",tag[i],alternate_tag[i],All.HubbleParam); continue;}
+                    if(strcmp("SofteningGasMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("SofteningHaloMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("SofteningDiskMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("SofteningBulgeMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("SofteningStarsMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("SofteningBndryMaxPhys",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                }
+                if(All.OutputListOn==0) {
+                    if(strcmp("OutputListFilename",tag[i])==0) {strcpy((char *)addr[i],"output_times_dummy.txt"); continue;}
+                } else {
+                    if(strcmp("TimeOfFirstSnapshot",tag[i])==0) {*((double *)addr[i])=0; continue;}
+                    if(strcmp("TimeBetSnapshot",tag[i])==0) {*((double *)addr[i])=1.1; continue;}
+                }
+                if(strcmp("InitGasTemp",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to assume temperatures defined in ICs (=%g) \n",tag[i],alternate_tag[i],All.InitGasTemp); continue;}
+                if(strcmp("MinGasTemp",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to assume no mininum (=%g) \n",tag[i],alternate_tag[i],All.MinGasTemp); continue;}
+                if(strcmp("MinGasHsmlFractional",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to assume no mininum (=%g) \n",tag[i],alternate_tag[i],All.MinGasHsmlFractional); continue;}
+                if(strcmp("MaxHsml",tag[i])==0) {*((double *)addr[i])=MAX_REAL_NUMBER; printf("Tag %s (%s) not set in parameter file: defaulting to assume no maximum (=%g) \n",tag[i],alternate_tag[i],All.MaxHsml); continue;}
+                if(strcmp("GravityConstantInternal",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to calculating in terms of other specified units if needed (=%g) \n",tag[i],alternate_tag[i],All.GravityConstantInternal); continue;}
+                if(strcmp("MinSizeTimestep",tag[i])==0) {*((double *)addr[i])=0; printf("Tag %s (%s) not set in parameter file: defaulting to minimum allowed by memory table-size (=%g) \n",tag[i],alternate_tag[i],All.MinSizeTimestep); continue;}
+                if(strcmp("NumFilesWrittenInParallel",tag[i])==0) {*((int *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: defaulting to only main-task writes (=%d) \n",tag[i],alternate_tag[i],All.NumFilesWrittenInParallel); continue;}
+                if(strcmp("NumFilesPerSnapshot",tag[i])==0) {*((int *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: defaulting to single-file snapshots (=%d) \n",tag[i],alternate_tag[i],All.NumFilesPerSnapshot); continue;}
+                if(strcmp("SnapFormat",tag[i])==0) {*((int *)addr[i])=3; printf("Tag %s (%s) not set in parameter file: defaulting to standard hdf5 snapshot format (=%d) \n",tag[i],alternate_tag[i],All.SnapFormat); continue;}
+                if(strcmp("TimeLimitCPU",tag[i])==0) {*((double *)addr[i])=8.6e4; printf("Tag %s (%s) not set in parameter file: defaulting to 24-hours before auto-shutdown (=%g) \n",tag[i],alternate_tag[i],All.TimeLimitCPU); continue;}
+                if(strcmp("CpuTimeBetRestartFile",tag[i])==0) {*((double *)addr[i])=3450.; printf("Tag %s (%s) not set in parameter file: defaulting to write restart checkpoints just under every hour (=%g) \n",tag[i],alternate_tag[i],All.CpuTimeBetRestartFile); continue;}
+#if !defined(COOLING) && !defined(GALSF) && !defined(EOS_HELMHOLTZ) && !defined(EOS_ELASTIC) && !defined(EOS_TILLOTSON)
+                if(strcmp("UnitLength_in_cm",tag[i])==0) {*((double *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: will default to assume code units are cgs (=%g), if conversion to physical units for e.g. cooling are needed \n",tag[i],alternate_tag[i],All.UnitLength_in_cm); continue;}
+                if(strcmp("UnitMass_in_g",tag[i])==0) {*((double *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: will default to assume code units are cgs (=%g), if conversion to physical units for e.g. cooling are needed \n",tag[i],alternate_tag[i],All.UnitMass_in_g); continue;}
+                if(strcmp("UnitVelocity_in_cm_per_s",tag[i])==0) {*((double *)addr[i])=1; printf("Tag %s (%s) not set in parameter file: will default to assume code units are cgs (=%g), if conversion to physical units for e.g. cooling are needed \n",tag[i],alternate_tag[i],All.UnitVelocity_in_cm_per_s); continue;}
+#ifdef MAGNETIC
+                if(strcmp("UnitMagneticField_in_gauss",tag[i])==0) {*((double *)addr[i])=3.5449077018110318; printf("Tag %s (%s) not set in parameter file: will default to assume code units are cgs (=%g), if conversion to physical units for e.g. cooling are needed \n",tag[i],alternate_tag[i],All.UnitMagneticField_in_gauss); continue;}
+#endif
+#endif
+                printf("ERROR. I miss a required value for tag '%s' (or alternate name '%s') in parameter file '%s'.\n", tag[i], alternate_tag[i], fname);
                 errorFlag = 1;
             }
         }
         
-        if(All.OutputListOn && errorFlag == 0)
-            errorFlag += read_outputlist(All.OutputListFilename);
-        else
-            All.OutputListLength = 0;
+        if(All.OutputListOn && errorFlag == 0) {errorFlag += read_outputlist(All.OutputListFilename);} else {All.OutputListLength = 0;}
     }
 
     MPI_Bcast(&errorFlag, 1, MPI_INT, 0, MPI_COMM_WORLD);
@@ -1578,7 +1916,6 @@ void read_parameter_file(char *fname)
     
     /* now communicate the relevant parameters to the other processes */
     MPI_Bcast(&All, sizeof(struct global_data_all_processes), MPI_BYTE, 0, MPI_COMM_WORLD);
-    
     
     
     /* ok, -NOW- we can properly read the "All" variables; we should do any if/then checks on
@@ -1624,6 +1961,9 @@ void read_parameter_file(char *fname)
     All.ErrTolTheta = 0.7;
     All.ErrTolForceAcc = 0.0025;
     All.MaxRMSDisplacementFac = 0.25;
+    All.TimeBetStatistics = 1.0e10;
+    strcpy(All.ResubmitCommand,"none");
+    All.ResubmitOn = 0;
 #ifdef HYDRO_SPH
     All.ArtBulkViscConst = 1.0;
 #ifdef SPHAV_ARTIFICIAL_CONDUCTIVITY
@@ -1642,6 +1982,9 @@ void read_parameter_file(char *fname)
     All.DivBcleanHyperbolicSigma = 1.0;
 #endif
 
+#ifdef TURB_DIFF_DYNAMIC
+    All.TurbDynamicDiffIterations = 0; /* D. Rennehan: This has NOT been tested above 0 */
+#endif
     if(All.ComovingIntegrationOn) {All.ErrTolForceAcc = 0.005; All.ErrTolIntAccuracy = 0.05;}
     All.MaxNumNgbDeviation = All.DesNumNgb / 640.;
 #ifdef GALSF
@@ -1651,7 +1994,7 @@ void read_parameter_file(char *fname)
 #ifdef EOS_ELASTIC
     All.MaxNumNgbDeviation /= 5.0;
 #endif
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
     All.AGS_MaxNumNgbDeviation = All.AGS_DesNumNgb / 640.;
 #ifdef GALSF
     All.AGS_MaxNumNgbDeviation = All.AGS_DesNumNgb / 64.;
@@ -1660,7 +2003,6 @@ void read_parameter_file(char *fname)
 #endif
 #endif // closes DEVELOPER_MODE check //
     
-
     
 #ifdef GALSF
     All.CritOverDensity = 1000.0;
@@ -1671,14 +2013,17 @@ void read_parameter_file(char *fname)
 #ifdef GALSF_EFFECTIVE_EQS
     All.CritPhysDensity = 0.0; /* this will be calculated by the code below */
 #endif
-
     All.TypeOfOpeningCriterion = 1;
-    /*!< determines tree cell-opening criterion: 0 for Barnes-Hut, 1 for relative criterion: this
+    /* determines tree cell-opening criterion: 0 for Barnes-Hut, 1 for relative criterion: this
      should only be changed if you -really- know what you're doing! */    
     
 #if defined(MAGNETIC) || defined(HYDRO_MESHLESS_FINITE_VOLUME) || defined(FLAG_NOT_IN_PUBLIC_CODE)
-    if(All.CourantFac > 0.2) {All.CourantFac = 0.2;} //
+    if(All.CourantFac > 0.2) {All.CourantFac = 0.2;}
     /* (PFH) safety factor needed for MHD calc, because people keep using the same CFac as hydro! */
+#endif
+    
+#if defined(PIC_MHD) && !defined(GRAIN_FLUID_AND_PIC_BOTH_DEFINED)
+    All.Grain_Internal_Density=1; All.Grain_Size_Min=1; All.Grain_Size_Max=1; All.Grain_Size_Spectrum_Powerlaw=1; /* in this case these are never used, so we treat them as dummy variables */
 #endif
 
     /* now we're going to do a bunch of checks */
@@ -1779,7 +2124,7 @@ void read_parameter_file(char *fname)
             endrun(1);
         }
     }
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
     if((All.AGS_MaxNumNgbDeviation<=0)||(All.AGS_MaxNumNgbDeviation>0.1*All.AGS_DesNumNgb))
     {
         if(ThisTask==0)
@@ -1838,13 +2183,12 @@ void read_parameter_file(char *fname)
 #endif
     
     
- 
+    
     
     
 #ifdef PTHREADS_NUM_THREADS
 #ifdef _OPENMP
-    if(ThisTask == 0)
-        printf("PTHREADS_NUM_THREADS is incompatible with enabling OpenMP in the compiler options \n");
+    if(ThisTask == 0) {printf("PTHREADS_NUM_THREADS is incompatible with enabling OpenMP in the compiler options \n");}
     endrun(0);
 #endif
 #endif
@@ -1929,7 +2273,7 @@ void readjust_timebase(double TimeMax_old, double TimeMax_new)
   if(ThisTask == 0)
     {
       printf("\nAll.TimeMax has been changed in the parameterfile\n");
-      printf("Need to adjust integer timeline\n\n\n");
+      printf("Need to adjust integer timeline\n\n");
     }
 
   if(TimeMax_new < TimeMax_old)
@@ -1980,4 +2324,3 @@ void readjust_timebase(double TimeMax_old, double TimeMax_new)
 
   All.TimeMax = TimeMax_new;
 }
-

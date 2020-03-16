@@ -8,9 +8,6 @@
 
 #include "allvars.h"
 #include "proto.h"
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-#include "subfind/subfind.h"
-#endif
 
 /* This function reads initial conditions that are in the default file format
  * of Gadget, i.e. snapshot files can be used as input files.  However, when a
@@ -28,16 +25,10 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * in part (adding/removing read items and changing variable units as necessary)
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
  */
-
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-static unsigned long FileNr;
-static long long *NumPartPerFile;
-#endif
-
 
 void read_ic(char *fname)
 {
@@ -51,7 +42,7 @@ void read_ic(char *fname)
 #ifdef RESCALEVINI
     if(ThisTask == 0 && RestartFlag == 0)
     {
-        fprintf(stdout, "\nRescaling v_ini !\n\n");
+        fprintf(stdout, "Rescaling v_ini !\n");
         fflush(stdout);
     }
 #endif
@@ -61,25 +52,13 @@ void read_ic(char *fname)
     All.TotNumPart = 0;
     
     num_files = find_files(fname);
-    
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-    NumPartPerFile = (long long *) mymalloc("NumPartPerFile", num_files * sizeof(long long));
-    
-    if(ThisTask == 0)
-        get_particle_numbers(fname, num_files);
-    
-    MPI_Bcast(NumPartPerFile, num_files * sizeof(long long), MPI_BYTE, 0, MPI_COMM_WORLD);
-#endif
-    
+        
     rest_files = num_files;
     
     while(rest_files > NTask)
     {
         sprintf(buf, "%s.%d", fname, ThisTask + (rest_files - NTask));
         if(All.ICFormat == 3) {sprintf(buf, "%s.%d.hdf5", fname, ThisTask + (rest_files - NTask));}
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-        FileNr = ThisTask + (rest_files - NTask);
-#endif
         
         ngroups = NTask / All.NumFilesWrittenInParallel;
         if((NTask % All.NumFilesWrittenInParallel))
@@ -106,18 +85,12 @@ void read_ic(char *fname)
             sprintf(buf, "%s.%d", fname, filenr);
             if(All.ICFormat == 3)
                 sprintf(buf, "%s.%d.hdf5", fname, filenr);
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-            FileNr = filenr;
-#endif
         }
         else
         {
             sprintf(buf, "%s", fname);
             if(All.ICFormat == 3)
                 sprintf(buf, "%s.hdf5", fname);
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-            FileNr = 0;
-#endif
         }
         
         ngroups = rest_files / All.NumFilesWrittenInParallel;
@@ -132,10 +105,6 @@ void read_ic(char *fname)
         }
     }
     
-    
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-    subfind_reshuffle_free();
-#endif
     
     myfree(CommBuffer);
     
@@ -157,11 +126,8 @@ void read_ic(char *fname)
     
     
 #if defined(BLACK_HOLES)
-#if defined(BH_SWALLOWGAS) || defined(BH_BONDI) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(BH_GRAVACCRETION) || defined(BH_GRAVCAPTURE_GAS) || defined(BH_SEED_FROM_LOCALGAS)
-    if(RestartFlag == 0)
-    {
-        All.MassTable[5] = 0;
-    }
+#if defined(BH_SWALLOWGAS) || defined(BH_BONDI) || defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK) || defined(BH_GRAVACCRETION) || defined(BH_GRAVCAPTURE_GAS) || defined(BH_SEED_FROM_LOCALGAS)
+    if(RestartFlag == 0) {All.MassTable[5] = 0;}
 #endif
 #endif
     
@@ -185,15 +151,13 @@ void read_ic(char *fname)
     }
 #endif
 
-    
-    
-    u_init = (1.0 / GAMMA_MINUS1) * (BOLTZMANN / PROTONMASS) * All.InitGasTemp;
-    u_init *= All.UnitMass_in_g / All.UnitEnergy_in_cgs;	/* unit conversion */
-    
-    if(All.InitGasTemp > 1.0e4)	/* assuming FULL ionization */
-        molecular_weight = 4 / (8 - 5 * (1 - HYDROGEN_MASSFRAC));
-    else				/* assuming NEUTRAL GAS */
-        molecular_weight = 4 / (1 + 3 * HYDROGEN_MASSFRAC);
+    u_init = All.InitGasTemp / ((GAMMA_DEFAULT-1) * U_TO_TEMP_UNITS);
+
+    molecular_weight = 4 / (8 - 5 * (1 - HYDROGEN_MASSFRAC)); /* assume full ionization */
+    if(All.InitGasTemp < 1.0e4) {molecular_weight = 4 / (1 + 3 * HYDROGEN_MASSFRAC);} /* assume neutral gas */
+#if defined(COOL_LOW_TEMPERATURES) || defined(COOL_GRACKLE)
+    if(All.InitGasTemp < 1.0e3 && All.ComovingIntegrationOn==0) {molecular_weight =  1. / ( HYDROGEN_MASSFRAC*0.5 + (1-HYDROGEN_MASSFRAC)/4. + 1./(16.+12.));} /* assume fully molecular [self-consistency requires cooling can handle this, and that this is intended to represent dense gas, not e.g. neutral early-universe gas] */
+#endif
     
     u_init /= molecular_weight;
     
@@ -205,24 +169,22 @@ void read_ic(char *fname)
         {
             for(i = 0; i < N_gas; i++)
             {
-                if(ThisTask == 0 && i == 0)// && SphP[i].InternalEnergy == 0)
-                    printf("Initializing u from InitGasTemp : InitGasTemp=%g InitGasU=%g MinEgySpec=%g SphP[0].InternalEnergy=%g\n",
-                           All.InitGasTemp,All.InitGasU,All.MinEgySpec,SphP[i].InternalEnergy);
+                if(ThisTask == 0 && i == 0) // && SphP[i].InternalEnergy == 0)
+                    {printf("Initializing u from InitGasTemp : InitGasTemp=%g InitGasU=%g MinEgySpec=%g SphP[0].InternalEnergy=%g\n",
+                           All.InitGasTemp,All.InitGasU,All.MinEgySpec,SphP[i].InternalEnergy);}
                 
                 SphP[i].InternalEnergy = All.InitGasU;
             }
         }
     }
     
-    for(i = 0; i < N_gas; i++)
-        SphP[i].InternalEnergyPred = SphP[i].InternalEnergy = DMAX(All.MinEgySpec, SphP[i].InternalEnergy);
+    for(i = 0; i < N_gas; i++) {SphP[i].InternalEnergyPred = SphP[i].InternalEnergy = DMAX(All.MinEgySpec, SphP[i].InternalEnergy);}
     
     MPI_Barrier(MPI_COMM_WORLD);
     
     if(ThisTask == 0)
     {
-        printf("Reading done. Total number of particles :  %d%09d\n\n",
-               (int) (All.TotNumPart / 1000000000), (int) (All.TotNumPart % 1000000000));
+        printf("Reading done. Total number of particles :  %d%09d\n\n", (int) (All.TotNumPart / 1000000000), (int) (All.TotNumPart % 1000000000));
         fflush(stdout);
     }
     
@@ -257,27 +219,29 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
                     //P[offset + n].Pos[k] += 0.5*All.BoxSize; /* manually turn on for some ICs */
                 }
             
-            for(n = 0; n < pc; n++)
-                P[offset + n].Type = type;	/* initialize type here as well */
+            for(n = 0; n < pc; n++) {P[offset + n].Type = type;}	/* initialize type here as well */
             break;
             
         case IO_VEL:		/* velocities */
             for(n = 0; n < pc; n++)
+            {
                 for(k = 0; k < 3; k++)
+                {
 #ifdef RESCALEVINI
                 /* scaling v to use same IC's for different cosmologies */
-                    if(RestartFlag == 0)
-                        P[offset + n].Vel[k] = (*fp++) * All.VelIniScale;
-                    else
-                        P[offset + n].Vel[k] = *fp++;
+                    if(RestartFlag == 0) {P[offset + n].Vel[k] = (*fp++) * All.VelIniScale;} else {P[offset + n].Vel[k] = *fp++;}
 #else
-            P[offset + n].Vel[k] = *fp++;
+                    P[offset + n].Vel[k] = *fp++;
 #endif
+                }
+            }
             break;
             
         case IO_ID:		/* particle ID */
             for(n = 0; n < pc; n++)
+            {
                 P[offset + n].ID = *ip++;
+            }
             break;
             
             
@@ -285,30 +249,53 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
             if(RestartFlag == 2)
             {
                 for(n = 0; n < pc; n++)
+                {
                     P[offset + n].ID_child_number = *ip++;
+                }
             }
             break;
 
         case IO_GENERATION_ID:		// particle generation ID //
-            if(RestartFlag == 2)
-            {
-                for(n = 0; n < pc; n++)
-                    P[offset + n].ID_generation = *ip++;
-            }
+            if(RestartFlag == 2) {for(n = 0; n < pc; n++) {P[offset + n].ID_generation = *ip++;}}
             break;
 
         case IO_MASS:		/* particle mass */
-            for(n = 0; n < pc; n++)
-                P[offset + n].Mass = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].Mass = *fp++;}
             break;
             
             
         case IO_SHEET_ORIENTATION:	/* initial particle sheet orientation */
+#if defined(GDE_DISTORTIONTENSOR) && defined(GDE_READIC)
+            for(n = 0; n < pc; n++)
+            {
+#ifndef GDE_LEAN
+                P[offset + n].V_matrix[0][0] = *fp++;
+                P[offset + n].V_matrix[0][1] = *fp++;
+                P[offset + n].V_matrix[0][2] = *fp++;
+                P[offset + n].V_matrix[1][0] = *fp++;
+                P[offset + n].V_matrix[1][1] = *fp++;
+                P[offset + n].V_matrix[1][2] = *fp++;
+                P[offset + n].V_matrix[2][0] = *fp++;
+                P[offset + n].V_matrix[2][1] = *fp++;
+                P[offset + n].V_matrix[2][2] = *fp++;
+#else
+                *fp+=8;
+#endif
+            }
+#endif
             break;
             
         case IO_INIT_DENSITY:	/* initial stream density */
+#if defined(GDE_DISTORTIONTENSOR) && defined(GDE_READIC)
+            for(n = 0; n < pc; n++) {GDE_INITDENSITY(offset + n) = *fp++;}
+            break;
+#endif
             
         case IO_CAUSTIC_COUNTER:	/* initial caustic counter */
+#if defined(GDE_DISTORTIONTENSOR) && defined(GDE_READIC)
+            for(n = 0; n < pc; n++) {P[offset + n].caustic_counter = *fp++;}
+            break;
+#endif
             
         case IO_SECONDORDERMASS:
             for(n = 0; n < pc; n++)
@@ -319,56 +306,51 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
             break;
             
         case IO_U:			/* temperature */
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].InternalEnergy = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].InternalEnergy = *fp++;}
             break;
             
         case IO_RHO:		/* density */
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].Density = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].Density = *fp++;}
             break;
             
         case IO_NE:		/* electron abundance */
-#if defined(COOLING) || defined(FLAG_NOT_IN_PUBLIC_CODE)
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].Ne = *fp++;
+#if defined(COOLING) || defined(RT_CHEM_PHOTOION)
+            for(n = 0; n < pc; n++) {SphP[offset + n].Ne = *fp++;}
 #endif
             break;
             
             
         case IO_HSML:		/* gas kernel length */
-            for(n = 0; n < pc; n++)
-                PPP[offset + n].Hsml = *fp++;
+            for(n = 0; n < pc; n++) {PPP[offset + n].Hsml = *fp++;}
             break;
             
         case IO_DELAYTIME:
 #ifdef GALSF_SUBGRID_WINDS
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].DelayTime = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].DelayTime = *fp++;}
 #endif
             break;
             
         case IO_AGE:		/* Age of stars */
 #ifdef GALSF
-            for(n = 0; n < pc; n++)
-                P[offset + n].StellarAge = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].StellarAge = *fp++;}
 #endif
             break;
             
         case IO_GRAINSIZE:
 #ifdef GRAIN_FLUID
-            for(n = 0; n < pc; n++)
-                P[offset + n].Grain_Size = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].Grain_Size = *fp++;}
+#endif
+            break;
+
+        case IO_GRAINTYPE:
+#if defined(PIC_MHD)
+            for(n = 0; n < pc; n++) {P[offset + n].Grain_SubType = *ip_int++;}
 #endif
             break;
             
         case IO_Z:			/* Gas and star metallicity */
 #ifdef METALS
-            for(n = 0; n < pc; n++)
-            {
-                for(k = 0; k < NUM_METAL_SPECIES; k++)
-                    P[offset + n].Metallicity[k] = *fp++;
-            }
+            for(n = 0; n < pc; n++) {for(k = 0; k < NUM_METAL_SPECIES; k++) {P[offset + n].Metallicity[k] = *fp++;}}
 #endif
             break;
             
@@ -392,147 +374,162 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
         case IO_BFLD:		/* Magnetic field */
 #ifdef MAGNETIC
             for(n = 0; n < pc; n++)
+            {
                 for(k = 0; k < 3; k++) {SphP[offset + n].BPred[k] = *fp++;}
-            SphP[offset + n].divB = 0;
+                SphP[offset + n].divB = 0;
 #ifdef DIVBCLEANING_DEDNER
-            SphP[offset + n].Phi = 0;
-            SphP[offset + n].PhiPred = 0;
+                SphP[offset + n].Phi = 0;
+                SphP[offset + n].PhiPred = 0;
 #endif
+            }
 #endif
             break;
             
             
         case IO_BHMASS:
 #ifdef BLACK_HOLES
-            for(n = 0; n < pc; n++)
-                P[offset + n].BH_Mass = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].BH_Mass = *fp++;}
 #endif
             break;
+
+        case IO_BHDUSTMASS:
+#if defined(BLACK_HOLES) && defined(GRAIN_FLUID)
+            for(n = 0; n < pc; n++)
+                P[offset + n].BH_Dust_Mass = *fp++;
+#endif
+            break;
+
+            
             
         case IO_BH_DIST:
+            break;
+
+        case IO_BH_ANGMOM:
+#ifdef BH_FOLLOW_ACCRETED_ANGMOM
+            for(n = 0; n < pc; n++) {for(k = 0; k < 3; k++) {P[offset + n].BH_Specific_AngMom[k] = *fp++;}}
+#endif
             break;
             
         case IO_BHMASSALPHA:
 #ifdef BH_ALPHADISK_ACCRETION
-            for(n = 0; n < pc; n++)
-                P[offset + n].BH_Mass_AlphaDisk = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].BH_Mass_AlphaDisk = *fp++;}
 #endif
             break;
             
         case IO_BHMDOT:
 #ifdef BLACK_HOLES
-            for(n = 0; n < pc; n++)
-                P[offset + n].BH_Mdot = *fp++;
+            for(n = 0; n < pc; n++) {P[offset + n].BH_Mdot = *fp++;}
 #endif
+        case IO_R_PROTOSTAR:
+            break;
+            
+        case IO_MASS_D_PROTOSTAR:
+            break;
+            
+        case IO_STAGE_PROTOSTAR:
+            break;
+            
+        case IO_LUM_SINGLESTAR:
             break;
             
         case IO_BHPROGS:
 #ifdef BH_COUNTPROGS
-            for(n = 0; n < pc; n++)
-                P[offset + n].BH_CountProgs = *ip_int++;
+            for(n = 0; n < pc; n++) {P[offset + n].BH_CountProgs = *ip_int++;}
 #endif
             break;
-                        
+            
         case IO_EOSTEMP:
 #ifdef EOS_CARRIES_TEMPERATURE
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].Temperature = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].Temperature = *fp++;}
 #endif
             break;
             
         case IO_EOSABAR:
 #ifdef EOS_CARRIES_ABAR
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].Abar = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].Abar = *fp++;}
 #endif
             break;
 
         case IO_EOSCOMP:
 #ifdef EOS_TILLOTSON
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].CompositionType = *ip_int++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].CompositionType = *ip_int++;}
 #endif
             break;
             
         case IO_EOSYE:
 #ifdef EOS_CARRIES_YE
-            for(n = 0; n < pc; n++)
-                SphP[offset + n].Ye = *fp++;
+            for(n = 0; n < pc; n++) {SphP[offset + n].Ye = *fp++;}
 #endif
             break;
 
         case IO_PARTVEL:
 #if defined(HYDRO_MESHLESS_FINITE_VOLUME) && ((HYDRO_FIX_MESH_MOTION==1)||(HYDRO_FIX_MESH_MOTION==2)||(HYDRO_FIX_MESH_MOTION==3))
-            for(n = 0; n < pc; n++)
-                for(k = 0; k < 3; k++)
-                    SphP[offset + n].ParticleVel[k] = *fp++;
+            for(n = 0; n < pc; n++) {for(k = 0; k < 3; k++) {SphP[offset + n].ParticleVel[k] = *fp++;}}
 #endif
             break;
-
+            
             
         case IO_RADGAMMA:
-            break;
-            
-        case IO_DMHSML:
-            break;
-            
-        case IO_DMDENSITY:
-            break;
-            
-        case IO_DMVELDISP:
-            break;
-            
-        case IO_DMHSML_V:
-            break;
-            
-        case IO_DMDENSITY_V:
+#ifdef RADTRANSFER
+            for(n = 0; n < pc; n++) {for(k = 0; k < N_RT_FREQ_BINS; k++) {SphP[offset + n].E_gamma[k] = *fp++;}}
+#endif
             break;
             
         case IO_CHEM:		/* Chemical abundances */
             break;
             
-            
             /* adaptive softening parameters */
         case IO_AGS_SOFT:
-#if defined (ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTGRAVSOFT)
-            for(n = 0; n < pc; n++)
-                PPP[offset + n].AGS_Hsml = *fp++;
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTGRAVSOFT)
+            for(n = 0; n < pc; n++) {PPP[offset + n].AGS_Hsml = *fp++;}
 #endif
             break;
 
         case IO_AGS_ZETA:
-#if defined (ADAPTIVE_GRAVSOFT_FORALL) && defined(AGS_OUTPUTZETA)
-            for(n = 0; n < pc; n++)
-                PPPZ[offset + n].AGS_Zeta = *fp++;
+#if defined (AGS_HSML_CALCULATION_IS_ACTIVE) && defined(AGS_OUTPUTZETA)
+            for(n = 0; n < pc; n++) {PPPZ[offset + n].AGS_Zeta = *fp++;}
 #endif
             break;
+
 
         case IO_COSMICRAY_ENERGY:
             break;
 
         case IO_COSMICRAY_ALFVEN:
+#ifdef COSMIC_RAYS_ALFVEN
+            for(n = 0; n < pc; n++) {for(k = 0; k < 2; k++) {SphP[offset + n].CosmicRayAlfvenEnergy[k] = *fp++;}}
+#endif
             break;
 
         case IO_OSTAR:
 #ifdef GALSF_SFR_IMF_SAMPLING           
-             for(n = 0; n < pc; n++)
-                P[offset + n].IMF_NumMassiveStars = *fp++;
+             for(n = 0; n < pc; n++) {P[offset + n].IMF_NumMassiveStars = *fp++;}
 #endif
             break;
 
+        case IO_TURB_DYNAMIC_COEFF:
+#ifdef TURB_DIFF_DYNAMIC
+            for (n = 0; n < pc; n++) {SphP[offset + n].TD_DynDiffCoeff = *fp++;}
+#endif
+            break;
 
-
+        case IO_SINKRAD:
+#ifdef BH_GRAVCAPTURE_FIXEDSINKRADIUS
+            for(n = 0; n < pc; n++) {P[offset + n].SinkRadius = *fp++;}
+#endif
+            break;
+            
+            /* the other input fields (if present) are not needed to define the
+             initial conditions of the code */
+            
+        case IO_COSMICRAY_KAPPA:
         case IO_AGS_OMEGA:
         case IO_AGS_CORR:
         case IO_AGS_NGBS:
         case IO_AGS_RHO:
         case IO_AGS_QPT:
-            break;
-
-            
-            /* the other input fields (if present) are not needed to define the
-             initial conditions of the code */
-            
+        case IO_AGS_PSI_RE:
+        case IO_AGS_PSI_IM:
         case IO_EOSCS:
         case IO_EOS_STRESS_TENSOR:
         case IO_CBE_MOMENTS:
@@ -548,6 +545,11 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
         case IO_DI:
         case IO_DII:
         case IO_HD:
+        case IO_CRATE:
+        case IO_HRATE:
+        case IO_NHRATE:
+        case IO_HHRATE:
+        case IO_MCRATE:
         case IO_HM:
         case IO_H2II:
         case IO_H2I:
@@ -595,10 +597,11 @@ void empty_read_buffer(enum iofields blocknr, int offset, int pc, int type)
         case IO_grDI:
         case IO_grDII:
         case IO_grHDI:
-            
-            //ptorrey
+        case IO_TURB_DIFF_COEFF:
+        case IO_DYNERROR:
+        case IO_DYNERRORDEFAULT:
             break;
-            
+
         case IO_LASTENTRY:
             endrun(220);
             break;
@@ -764,8 +767,8 @@ void read_file(char *fname, int readTask, int lastTask)
         for(i = 0, n_in_file = 0; i < 6; i++)
             n_in_file += header.npart[i];
         
-        printf("\nreading file `%s' on task=%d (contains %lld particles.)\n"
-               "distributing this file to tasks %d-%d\n"
+        printf("\nReading file `%s' on task=%d (contains %lld particles.)\n"
+               " ..distributing this file to tasks %d-%d\n"
                "Type 0 (gas):   %8d  (tot=%6d%09d) masstab=%g\n"
                "Type 1 (halo):  %8d  (tot=%6d%09d) masstab=%g\n"
                "Type 2 (disk):  %8d  (tot=%6d%09d) masstab=%g\n"
@@ -843,7 +846,8 @@ void read_file(char *fname, int readTask, int lastTask)
         if(blockpresent(blocknr))
         {
                 /* blocks only for restartflag == 0 */
-                if(RestartFlag == 0 && blocknr > IO_U && blocknr != IO_BFLD
+                if(RestartFlag == 0 && blocknr > IO_U
+                   && blocknr != IO_BFLD
 #ifdef INPUT_READ_HSML
                    && blocknr != IO_HSML
 #endif
@@ -862,7 +866,18 @@ void read_file(char *fname, int readTask, int lastTask)
 #if defined(HYDRO_MESHLESS_FINITE_VOLUME) && ((HYDRO_FIX_MESH_MOTION==1)||(HYDRO_FIX_MESH_MOTION==2)||(HYDRO_FIX_MESH_MOTION==3))
                    && blocknr != IO_PARTVEL
 #endif
+#if defined(BH_GRAVCAPTURE_FIXEDSINKRADIUS) 
+                   && blocknr != IO_SINKRAD
+#endif
+#ifdef PIC_MHD
+                   && blocknr != IO_GRAINTYPE
+#endif
                    )
+#if defined(GDE_DISTORTIONTENSOR) && defined(GDE_READIC)
+                    if(RestartFlag == 0 && (blocknr > IO_U && blocknr != IO_SHEET_ORIENTATION))
+                        if(RestartFlag == 0 && (blocknr > IO_U && blocknr != IO_INIT_DENSITY))
+                            if(RestartFlag == 0 && (blocknr > IO_U && blocknr != IO_CAUSTIC_COUNTER))
+#endif
                                 continue;	/* ignore all other blocks in initial conditions */
             
 
@@ -873,14 +888,17 @@ void read_file(char *fname, int readTask, int lastTask)
             if((RestartFlag == 0) && (All.InitGasTemp > 0) && (blocknr == IO_U)) continue;
             
             
-            
 #ifdef MHD_B_SET_IN_PARAMS
             if(RestartFlag == 0 && blocknr == IO_BFLD)
                 continue;
 #endif
             
+#ifdef SUBFIND
+            if(RestartFlag == 2 && blocknr == IO_HSMS)
+                continue;
+#endif
             
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
 #ifndef AGS_OUTPUTGRAVSOFT
             if(blocknr == IO_AGS_SOFT)
                 continue;
@@ -901,13 +919,16 @@ void read_file(char *fname, int readTask, int lastTask)
             if(blocknr == IO_HSMS)
                 continue;
             
+#ifdef TURB_DIFF_DYNAMIC
+            if (RestartFlag == 0 && blocknr == IO_TURB_DYNAMIC_COEFF) {
+                continue;
+            }
+#endif
+
             if(ThisTask == readTask)
             {
                 get_dataset_name(blocknr, buf);
                 printf("reading block %d (%s)...\n", bnr, buf);
-#ifndef IO_REDUCED_MODE
-                fflush(stdout);
-#endif
             }
             
             bytes_per_blockelement = get_bytes_per_blockelement(blocknr, 1);
@@ -919,8 +940,6 @@ void read_file(char *fname, int readTask, int lastTask)
             
             if(npart > 0)
             {
-                if(blocknr != IO_DMHSML && blocknr != IO_DMDENSITY && blocknr != IO_DMVELDISP
-                   && blocknr != IO_DMHSML_V && blocknr != IO_DMDENSITY_V)
                     if(ThisTask == readTask)
                     {
                         if(All.ICFormat == 2)
@@ -929,8 +948,13 @@ void read_file(char *fname, int readTask, int lastTask)
                             find_block(label, fd);
                         }
                         
-                        if(All.ICFormat == 1 || All.ICFormat == 2)
+                        if(All.ICFormat == 1 || All.ICFormat == 2) {
                             SKIP;
+                            if (blksize1 == 0) { /* workaround for MUSIC ICs */
+                              SKIP2; 
+                              SKIP; 
+                            }
+                        }
                     }
                 
                 for(type = 0, offset = 0, nread = 0; type < 6; type++)
@@ -974,21 +998,8 @@ void read_file(char *fname, int readTask, int lastTask)
                                 {
                                     if(All.ICFormat == 1 || All.ICFormat == 2)
                                     {
-                                        if(blocknr != IO_DMHSML && blocknr != IO_DMDENSITY
-                                           && blocknr != IO_DMVELDISP && blocknr != IO_DMHSML_V
-                                           && blocknr != IO_DMDENSITY_V)
-                                        {
                                             my_fread(CommBuffer, bytes_per_blockelement, pc, fd);
                                             nread += pc;
-                                        }
-                                        else
-                                        {
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE) && !defined(FLAG_NOT_IN_PUBLIC_CODE_DENSITY_AND_POTENTIAL)
-                                            read_hsml_files(CommBuffer, pc, blocknr,
-                                                            NumPartPerFile[FileNr] + nread);
-#endif
-                                            nread += pc;
-                                        }
                                     }
                                     
 #ifdef HAVE_HDF5
@@ -1079,8 +1090,6 @@ void read_file(char *fname, int readTask, int lastTask)
                 
                 if(ThisTask == readTask)
                 {
-                    if(blocknr != IO_DMHSML && blocknr != IO_DMDENSITY && blocknr != IO_DMVELDISP
-                       && blocknr != IO_DMHSML_V && blocknr != IO_DMDENSITY_V)
                         if(All.ICFormat == 1 || All.ICFormat == 2)
                         {
                             SKIP2;
@@ -1103,9 +1112,6 @@ void read_file(char *fname, int readTask, int lastTask)
             }
         }
     }
-    
-    
-    
     
     for(type = 0; type < 6; type++)
     {
@@ -1245,100 +1251,6 @@ int find_files(char *fname)
     return 0;
 }
 
-#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-void get_particle_numbers(char *fname, int num_files)
-{
-    char buf[1000];
-    long blksize1, blksize2;
-    char label[4];
-    long nextblock;
-    long i, j;
-    
-    printf("num_files=%d\n", num_files);
-    
-    for(i = 0; i < num_files; i++)
-    {
-        if(num_files > 1)
-        {
-            sprintf(buf, "%s.%d", fname, i);
-            if(All.ICFormat == 3)
-                sprintf(buf, "%s.%d.hdf5", fname, i);
-        }
-        else
-        {
-            sprintf(buf, "%s", fname);
-            if(All.ICFormat == 3)
-                sprintf(buf, "%s.hdf5", fname);
-        }
-        
-#define SKIP  {my_fread(&blksize1,sizeof(int),1,fd);}
-#define SKIP2  {my_fread(&blksize2,sizeof(int),1,fd);}
-        
-        if(All.ICFormat == 1 || All.ICFormat == 2)
-        {
-            FILE *fd;
-            
-            if(!(fd = fopen(buf, "r")))
-            {
-                printf("can't open file `%s' for reading initial conditions.\n", buf);
-                endrun(1239);
-            }
-            
-            if(All.ICFormat == 2)
-            {
-                SKIP;
-                my_fread(&label, sizeof(char), 4, fd);
-                my_fread(&nextblock, sizeof(int), 1, fd);
-                SKIP2;
-            }
-            
-            SKIP;
-            my_fread(&header, sizeof(header), 1, fd);
-            SKIP2;
-            if(blksize1 != 256 || blksize2 != 256)
-            {
-                printf("incorrect header format\n");
-                fflush(stdout);
-                endrun(890);
-            }
-            fclose(fd);
-        }
-        
-#ifdef HAVE_HDF5
-        if(All.ICFormat == 3)
-        {
-            read_header_attributes_in_hdf5(buf);
-        }
-#endif
-        
-        NumPartPerFile[i] = 0;
-        
-        for(j = 0; j < 6; j++)
-        {
-#if defined(FLAG_NOT_IN_PUBLIC_CODE_RESHUFFLE_CATALOGUE)
-            if(((1 << j) & (FOF_PRIMARY_LINK_TYPES)))
-#endif
-                NumPartPerFile[i] += header.npart[j];
-        }
-        
-        printf("File=%4d:  NumPart= %d\n", i, (int) (NumPartPerFile[i]));
-    }
-    
-    
-    long long n, sum;
-    
-    for(i = 0, sum = 0; i < num_files; i++)
-    {
-        n = NumPartPerFile[i];
-        
-        NumPartPerFile[i] = sum;
-        
-        sum += n;
-    }
-}
-#endif
-
-
 
 
 /*! This function assigns a certain number of files to processors, such that
@@ -1449,7 +1361,7 @@ void find_block(char *label, FILE * fd)
         if(blksize != 8)
         {
             printf("Incorrect Format (blksize=%u)!\n", blksize);
-            exit(1891);
+            endrun(1891);
         }
         else
         {

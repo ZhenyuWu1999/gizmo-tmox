@@ -11,7 +11,7 @@
 
 /*
  * This file was originally part of the GADGET3 code developed by
- * Volker Springel (volker.springel@h-its.org). The code has been modified
+ * Volker Springel. The code has been modified
  * substantially in detail (although the actual algorithm 
  * structure remains essentially the same) 
  * by Phil Hopkins (phopkins@caltech.edu) for GIZMO.
@@ -104,7 +104,7 @@ void drift_particle(int i, integertime time1)
     
     if(time1 < time0)
     {
-        printf("i=%d time0=%d time1=%d\n", i, (int)time0, (int)time1);
+        printf("i=%d time0=%lld time1=%lld\n", i, (long long)time0, (long long)time1);
         terminate("no prediction into past allowed");
     }
     
@@ -120,10 +120,30 @@ void drift_particle(int i, integertime time1)
 #if !defined(FREEZE_HYDRO)
 #if defined(HYDRO_MESHLESS_FINITE_VOLUME)
     if(P[i].Type==0) {advect_mesh_point(i,dt_drift);} else {for(j=0;j<3;j++) {P[i].Pos[j] += P[i].Vel[j] * dt_drift;}}
+#elif (SINGLE_STAR_TIMESTEPPING > 0)
+    double fewbody_drift_dx[3], fewbody_kick_dv[3]; // if super-timestepping, the updates above account for COM motion of the binary; now we account for the internal motion
+    if( (P[i].Type == 5) && (P[i].SuperTimestepFlag>=2) ) 
+    {
+        double COM_Vel[3]; //center of mass velocity
+        for(j=0;j<3;j++) 
+        {
+            COM_Vel[j] = P[i].Vel[j] + P[i].comp_dv[j] * P[i].comp_Mass/(P[i].Mass+P[i].comp_Mass); //center of mass velocity
+            P[i].Pos[j] += COM_Vel[j] * dt_drift; //center of mass drift
+        }
+        odeint_super_timestep(i, dt_drift, fewbody_kick_dv, fewbody_drift_dx, 1); // do_fewbody_drift
+        for(j=0;j<3;j++)
+        {
+            P[i].GravAccel[j] = P[i].COM_GravAccel[j]; //Overwrite the acceleration with center of mass value
+            P[i].Pos[j] += fewbody_drift_dx[j]; //Keplerian evolution
+            P[i].Vel[j] += fewbody_kick_dv[j]; //move on binary.orbit
+        }
+    } else {
+       for(j=0;j<3;j++) {P[i].Pos[j] += P[i].Vel[j] * dt_drift;}
+    }
 #else
     for(j=0;j<3;j++) {P[i].Pos[j] += P[i].Vel[j] * dt_drift;}
 #endif
-#endif
+#endif // FREEZE_HYDRO clause
 #if (NUMDIMS==1)
     P[i].Pos[1]=P[i].Pos[2]=0; // force zero-ing
 #endif
@@ -133,11 +153,14 @@ void drift_particle(int i, integertime time1)
     
     double divv_fac = P[i].Particle_DivVel * dt_drift;
     double divv_fac_max = 0.3; //1.5; // don't allow Hsml to change too much in predict-step //
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
+    if(ags_density_isactive(i) && P[i].Type>0) {divv_fac_max=4;} // can [should] allow larger changes when using adapting soft for all
+#endif
     if(divv_fac > +divv_fac_max) divv_fac = +divv_fac_max;
     if(divv_fac < -divv_fac_max) divv_fac = -divv_fac_max;
     
 #ifdef GRAIN_FLUID
-    if(P[i].Type > 0)
+    if((1 << P[i].Type) & (GRAIN_PTYPES))
     {
         PPP[i].Hsml *= exp((double)divv_fac / ((double)NUMDIMS));
         if(PPP[i].Hsml < All.MinHsml) {PPP[i].Hsml = All.MinHsml;}
@@ -145,20 +168,23 @@ void drift_particle(int i, integertime time1)
     }
 #endif
 
-#ifdef ADAPTIVE_GRAVSOFT_FORALL
-    if(P[i].Type>0)
+#ifdef AGS_HSML_CALCULATION_IS_ACTIVE
+    if(ags_density_isactive(i) && (dt_drift>0)) /* particle is AGS-active */
     {
-        if(dt_drift>0)
-        {
-            double minsoft = ags_return_minsoft(i);
-            double maxsoft = ags_return_maxsoft(i);
-            PPP[i].AGS_Hsml *= exp((double)divv_fac / ((double)NUMDIMS));
-            if(PPP[i].AGS_Hsml < minsoft) {PPP[i].AGS_Hsml = minsoft;}
-            if(PPP[i].AGS_Hsml > maxsoft) {PPP[i].AGS_Hsml = maxsoft;}
-        }
-    }
+        double minsoft = ags_return_minsoft(i), maxsoft = ags_return_maxsoft(i);
+        PPP[i].AGS_Hsml *= exp((double)divv_fac / ((double)NUMDIMS));
+        if(PPP[i].AGS_Hsml < minsoft) {PPP[i].AGS_Hsml = minsoft;}
+        if(PPP[i].AGS_Hsml > maxsoft) {PPP[i].AGS_Hsml = maxsoft;}
+    } else {PPP[i].AGS_Hsml = All.ForceSoftening[P[i].Type];} /* non-AGS-active particles use fixed softening */
 #endif
     
+#ifdef DM_FUZZY
+    do_dm_fuzzy_drift_kick(i, dt_drift, 1);
+#endif
+    
+#ifdef GDE_DISTORTIONTENSOR
+    do_phase_space_drift(i, dt_drift);
+#endif
     
     if((P[i].Type == 0) && (P[i].Mass > 0))
         {
@@ -183,10 +209,17 @@ void drift_particle(int i, integertime time1)
                 SphP[i].VelPred[j] += P[i].GravAccel[j] * dt_gravkick +
                     SphP[i].HydroAccel[j]*All.cf_atime * dt_hydrokick; /* make sure v is in code units */
 #endif
+#if (SINGLE_STAR_TIMESTEPPING > 0)
+	        if((P[i].Type==5) && (P[i].SuperTimestepFlag>=2)) {for(j=0;j<3;j++)	{SphP[i].VelPred[j] += fewbody_kick_dv[j];}}
+#endif	    
             
 #if defined(TURB_DRIVING)
             for(j = 0; j < 3; j++)
                 SphP[i].VelPred[j] += SphP[i].TurbAccel[j] * dt_gravkick;
+#endif
+#ifdef RT_RAD_PRESSURE_OUTPUT
+            for(j = 0; j < 3; j++)
+                SphP[i].VelPred[j] += SphP[i].RadAccel[j] * All.cf_atime * dt_hydrokick;
 #endif
             
 #ifdef HYDRO_MESHLESS_FINITE_VOLUME
@@ -202,54 +235,50 @@ void drift_particle(int i, integertime time1)
             SphP[i].EgyWtDensity *= exp(-divv_fac);
 #endif
             
-            /* check for reflecting boundaries: if so, do the reflection! */
-#if defined(BOX_REFLECT_X) || defined(BOX_REFLECT_Y) || defined(BOX_REFLECT_Z)
-            double box_upper[3]; box_upper[0]=box_upper[1]=box_upper[2]=1;
-#ifdef BOX_PERIODIC
-            box_upper[0]=boxSize_X; box_upper[1]=boxSize_Y; box_upper[2]=boxSize_Z;
-#endif
-            for(j = 0; j < 3; j++)
-            {
-                /* skip the non-reflecting boundaries */
-#ifndef BOX_REFLECT_X
-                if(j==0) continue;
-#endif
-#ifndef BOX_REFLECT_Y
-                if(j==1) continue;
-#endif
-#ifndef BOX_REFLECT_Z
-                if(j==2) continue;
-#endif
-                if(P[i].Pos[j] <= 0)
-                {
-                    if(P[i].Vel[j]<0) {P[i].Vel[j]=-P[i].Vel[j]; SphP[i].VelPred[j]=P[i].Vel[j]; SphP[i].HydroAccel[j]=0;}
-                    P[i].Pos[j]=(0+((double)P[i].ID)*1.e-6)*box_upper[j];
-                }
-                if(P[i].Pos[j] >= box_upper[j])
-                {
-                    if(P[i].Vel[j]>0) {P[i].Vel[j]=-P[i].Vel[j]; SphP[i].VelPred[j]=P[i].Vel[j]; SphP[i].HydroAccel[j]=0;}
-                    P[i].Pos[j]=box_upper[j]*(1-((double)P[i].ID)*1.e-6);
-                }
-            }
-#endif
-            
-            
 #if (HYDRO_FIX_MESH_MOTION > 0)
             PPP[i].Hsml *= exp((double)divv_fac / ((double)NUMDIMS));
             if(PPP[i].Hsml < All.MinHsml) {PPP[i].Hsml = All.MinHsml;}
             if(PPP[i].Hsml > All.MaxHsml) {PPP[i].Hsml = All.MaxHsml;}
 #ifdef ADAPTIVE_GRAVSOFT_FORALL
-            PPP[i].AGS_Hsml = PPP[i].Hsml;
+            if(1 & ADAPTIVE_GRAVSOFT_FORALL) {PPP[i].AGS_Hsml = PPP[i].Hsml;} /* gas is AGS-active, so needs to be set here to match updated Hsml */
 #endif
 #endif
             drift_sph_extra_physics(i, time0, time1, dt_entr);
 
-        
             SphP[i].Pressure = get_pressure(i);
-#ifdef EOS_ENFORCE_ADIABAT
-            SphP[i].InternalEnergyPred = SphP[i].Pressure / (SphP[i].Density * GAMMA_MINUS1);
-#endif
         }
+    
+    /* check for reflecting boundaries: if so, do the reflection! */
+#if defined(BOX_REFLECT_X) || defined(BOX_REFLECT_Y) || defined(BOX_REFLECT_Z)
+    double box_upper[3]; box_upper[0]=box_upper[1]=box_upper[2]=1;
+#ifdef BOX_PERIODIC
+    box_upper[0]=boxSize_X; box_upper[1]=boxSize_Y; box_upper[2]=boxSize_Z;
+#endif
+    for(j = 0; j < 3; j++)
+    {
+        /* skip the non-reflecting boundaries */
+#ifndef BOX_REFLECT_X
+        if(j==0) continue;
+#endif
+#ifndef BOX_REFLECT_Y
+        if(j==1) continue;
+#endif
+#ifndef BOX_REFLECT_Z
+        if(j==2) continue;
+#endif
+        if(P[i].Pos[j] <= 0)
+        {
+            if(P[i].Vel[j]<0) {P[i].Vel[j]=-P[i].Vel[j]; if(P[i].Type==0) {SphP[i].VelPred[j]=P[i].Vel[j]; SphP[i].HydroAccel[j]=0;}}
+            P[i].Pos[j]=(0+((double)P[i].ID)*1.e-9)*box_upper[j];
+        }
+        if(P[i].Pos[j] >= box_upper[j])
+        {
+            if(P[i].Vel[j]>0) {P[i].Vel[j]=-P[i].Vel[j]; if(P[i].Type==0) {SphP[i].VelPred[j]=P[i].Vel[j]; SphP[i].HydroAccel[j]=0;}}
+            P[i].Pos[j]=box_upper[j]*(1-((double)P[i].ID)*1.e-9);
+        }
+    }
+#endif
+
     
     P[i].Ti_current = time1;
 }
@@ -260,9 +289,7 @@ void drift_particle(int i, integertime time1)
 
 void move_particles(integertime time1)
 {
-    int i;
-    for(i = 0; i < NumPart; i++)
-        drift_particle(i, time1);
+    int i; for(i=0; i<NumPart; i++) {drift_particle(i, time1);}
 }
 
 
@@ -291,6 +318,9 @@ void drift_sph_extra_physics(int i, integertime tstart, integertime tend, double
     SphP[i].Phi=SphP[i].PhiPred;
 #endif
 #endif
+#endif
+#ifdef RADTRANSFER
+    rt_update_driftkick(i,dt_entr,1);
 #endif
 #ifdef EOS_ELASTIC
     elastic_body_update_driftkick(i,dt_entr,1);
@@ -384,10 +414,10 @@ double INLINE_FUNC Get_Particle_Size(int i)
         don't have to re-compute it each time. That makes this function fast enough to 
         call -inside- of loops (e.g. hydro computations) */
 #if (NUMDIMS == 1)
-    return 2.00000 * PPP[i].Hsml / PPP[i].NumNgb;
+    return 2.00000 * PPP[i].Hsml / PPP[i].NumNgb; // (2)^(1/1)
 #endif
 #if (NUMDIMS == 2)
-    return 1.25331 * PPP[i].Hsml / PPP[i].NumNgb; // sqrt(Pi/2)
+    return 1.77245 * PPP[i].Hsml / PPP[i].NumNgb; // (pi)^(1/2)
 #endif
 #if (NUMDIMS == 3)
     return 1.61199 * PPP[i].Hsml / PPP[i].NumNgb; // (4pi/3)^(1/3)
@@ -410,14 +440,12 @@ double INLINE_FUNC Get_Particle_Expected_Area(double h)
 }
 
 
-/* return the estimated local column (physical units) from integrating the gradient in the density (separated here for convenience) */
-double evaluate_NH_from_GradRho(MyFloat gradrho[3], double hsml, double rho, double numngb_ndim, double include_h)
+/* return the estimated local column (physical units) from a local Sobolev approximation, or using the 'treecol' approximation from the gravity tree if the relevant config flag options are enabled */
+double evaluate_NH_from_GradRho(MyFloat gradrho[3], double hsml, double rho, double numngb_ndim, double include_h, int target)
 {
-    double gradrho_mag;
-    if(rho<=0)
+    double gradrho_mag=0; //double* gradrho = SphP[i].Gradients.Density; double rho=P[i].DensAroundStar, numngb_ndim = P[i].NumNgb, hsml = P[i].Hsml; if(P[i].Type==0) {rho=SphP[i].Density;}
+    if(rho>0)
     {
-        gradrho_mag = 0;
-    } else {
         gradrho_mag = sqrt(gradrho[0]*gradrho[0]+gradrho[1]*gradrho[1]+gradrho[2]*gradrho[2]);
         if(gradrho_mag > 0) {gradrho_mag = rho*rho/gradrho_mag;} else {gradrho_mag=0;}
         if(include_h > 0) if(numngb_ndim > 0) gradrho_mag += include_h * rho * hsml / numngb_ndim; // quick-and-dirty approximation to the effective neighbor number needed here
@@ -448,7 +476,7 @@ double Get_DtB_FaceArea_Limiter(int i)
     return 1;
 #else
     /* define some variables */
-    double dt_entr = (P[i].TimeBin ? (1 << P[i].TimeBin) : 0) * All.Timebase_interval / All.cf_hubble_a;
+    double dt_entr = (P[i].TimeBin ? (((integertime) 1) << P[i].TimeBin) : 0) * All.Timebase_interval / All.cf_hubble_a;
     int j; double dB[3],dBmag=0,Bmag=0;
     /* check the magnitude of the predicted change in B-fields, vs. B-magnitude */
     for(j=0;j<3;j++)
@@ -633,11 +661,11 @@ double calculate_face_area_for_cartesian_mesh(double *dp, double rinv, double l_
 #if (NUMDIMS==1)
     Face_Area_Norm = 1; Face_Area_Vec[0] = Face_Area_Norm * dp[0]/fabs(dp[0]);
 #elif (NUMDIMS==2)
-    if(fabs(dp[0]) > fabs(dp[1])) {Face_Area_Vec[0] = Face_Area_Norm = DMAX(0,l_side-fabs(dp[1])) * dp[0]/fabs(dp[0]);} else {Face_Area_Vec[1] = Face_Area_Norm = DMAX(0,l_side-fabs(dp[0])) * dp[1]/fabs(dp[1]);}
+    if(fabs(dp[0]) > fabs(dp[1])) {Face_Area_Vec[0] = Face_Area_Norm = DMAX(0,l_side-fabs(dp[1])) * dp[0]/fabs(dp[0]) * All.cf_atime;} else {Face_Area_Vec[1] = Face_Area_Norm = DMAX(0,l_side-fabs(dp[0])) * dp[1]/fabs(dp[1]) * All.cf_atime;}
 #else
     double dp_abs[3]; int k,kdir; for(k=0;k<3;k++) {dp_abs[k] = fabs(dp[k]);}
     if((dp_abs[0]>=dp_abs[1])&&(dp_abs[0]>=dp_abs[2])) {kdir=0;} else if ((dp_abs[1]>=dp_abs[0])&&(dp_abs[1]>=dp_abs[2])) {kdir=1;} else {kdir=2;}
-    Face_Area_Norm=1; for(k=0;k<3;k++) {if(k!=kdir) {Face_Area_Norm *= DMAX(0,l_side-dp_abs[k]);}}
+    Face_Area_Norm=1; for(k=0;k<3;k++) {if(k!=kdir) {Face_Area_Norm *= DMAX(0,l_side-dp_abs[k]) * All.cf_atime*All.cf_atime;}}
     Face_Area_Vec[kdir] = Face_Area_Norm * dp[kdir]/fabs(dp[kdir]);
 #endif
     return fabs(Face_Area_Norm);

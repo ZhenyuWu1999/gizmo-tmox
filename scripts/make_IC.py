@@ -59,7 +59,7 @@ def make_IC():
     mv_g=rho_desired/((1.*Ngas)/(Lbox*Lbox*Lbox)) + 0.*xv_g
     # set the initial internal energy per unit mass. recall gizmo uses this as the initial 'temperature' variable
     #  this can be overridden with the InitGasTemp variable (which takes an actual temperature)
-    uv_g=P_desired/((gamma_eos-1.)*rho_desired)
+    uv_g=P_desired/((gamma_eos-1.)*rho_desired) + 0.*xv_g
     # set the gas IDs: here a simple integer list
     id_g=np.arange(1,Ngas+1)
     
@@ -68,7 +68,7 @@ def make_IC():
     #   the same. so the setup would be identical for any of the particle types 1,2,3,4,5
 
     # set the desired number of particles (here to about twice as many as the gas particles, because we feel like it)
-    Ngrains = np.round(2. * (1.*N_1D)**DIMS)
+    Ngrains = int(np.round(2. * (1.*N_1D)**DIMS))
     # set the x/y/z positions: again a simple list for each: here to random numbers from a uniform distribution
     xv_d = (np.random.rand(Ngrains)-0.5)*Lbox
     yv_d = (np.random.rand(Ngrains)-0.5)*Lbox
@@ -81,6 +81,8 @@ def make_IC():
     vz_d = np.random.randn(Ngrains) * vgrainrms/np.sqrt(3.)
     # set the masses, again a list with all the same mass
     mv_d = dust_to_gas_ratio * (1.*Ngas)/(1.*Ngrains) * mv_g[0] + 0.*xv_d
+    # set the types for grains. GrainType = 1: Epstein/Stokes; 2: Charged Epstein/Stokes; 3: Cosmic Rays
+    type_d = (np.ones(Ngrains) * 3).astype("int")
 
 
 
@@ -168,6 +170,7 @@ def make_IC():
     p.create_dataset("Velocities",data=q)
     p.create_dataset("ParticleIDs",data=id_d)
     p.create_dataset("Masses",data=mv_d)
+    p.create_dataset("PICParticleType",data=type_d)
 
     # no PartType4 for this IC
     # no PartType5 for this IC

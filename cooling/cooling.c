@@ -9,15 +9,13 @@
 
 #include "./cooling.h"
 
-
 /*
  * This file contains the routines for optically-thin cooling (generally aimed towards simulations of the ISM, 
  *   galaxy formation, and cosmology). A wide range of heating/cooling processes are included, including 
  *   free-free, metal-line, Compton, collisional, photo-ionization and recombination, and more. Some of these 
  *   are controlled by individual modules that need to be enabled or disabled explicitly.
  *
- * This file was originally part of the GADGET3 code developed by
- *   Volker Springel (volker.springel@h-its.org). The code has been modified heavily by 
+ * This file was originally part of the GADGET3 code developed by Volker Springel. The code has been modified heavily by 
  *   Phil Hopkins (phopkins@caltech.edu) for GIZMO; essentially everything has been re-written at this point */
 
 
@@ -39,10 +37,6 @@ static float *SpCoolTable0, *SpCoolTable1;
 #endif
 /* these are constants of the UV background at a given redshift: they are interpolated from TREECOOL but then not modified particle-by-particle */
 static double J_UV = 0, gJH0 = 0, gJHep = 0, gJHe0 = 0, epsH0 = 0, epsHep = 0, epsHe0 = 0;
-
-
-
-
 
 
 
@@ -84,18 +78,15 @@ void cooling_parent_routine(void)
 }
 
 
-
-
-
 /* subroutine which actually sends the particle data to the cooling routine and updates the entropies */
 void do_the_cooling_for_particle(int i)
 {
     double unew;
-    double dt = (P[i].TimeBin ? (1 << P[i].TimeBin) : 0) * All.Timebase_interval;
+    double dt = (P[i].TimeBin ? (((integertime) 1) << P[i].TimeBin) : 0) * All.Timebase_interval;
     double dtime = dt / All.cf_hubble_a; /*  the actual time-step */
+
     if((P[i].TimeBin)&&(dt>0)&&(P[i].Mass>0)&&(P[i].Type==0))  // upon start-up, need to protect against dt==0 //
     {
-        
         double uold = DMAX(All.MinEgySpec, SphP[i].InternalEnergy);
         
 #ifndef COOLING_OPERATOR_SPLIT
@@ -121,9 +112,34 @@ void do_the_cooling_for_particle(int i)
 #endif
         
         
+#ifndef RT_COOLING_PHOTOHEATING_OLDFORMAT
         /* Call the actual COOLING subroutine! */
         unew = DoCooling(uold, SphP[i].Density * All.cf_a3inv, dtime, SphP[i].Ne, i);
+#else
+        unew = uold + dt * (rt_DoHeating(i, dt) + rt_DoCooling(i, dt));
+#endif
         
+#ifdef GALSF_EQS_POLYTROP
+        /* We prevent particles to cool below the effective EoS.
+         * Feels that there must be a more efficient way
+         * to code this */
+        if((SphP[i].Density*All.cf_a3inv > All.EOSPhysDensThresh) && ((All.ComovingIntegrationOn==0) ||  (SphP[i].Density>=All.EOSOverDensThresh)))
+        {
+            /* physical energy in cgs units -> to int units */
+            double egycurrent = All.SF_EOSEnergyAtThreshold_ERG * All.UnitMass_in_g / All.UnitEnergy_in_cgs;
+            /* physical pressure */
+            double pressure = (GAMMA_DEFAULT-1.0) * All.EOSPhysDensThresh * egycurrent *
+                pow(SphP[i].Density * All.cf_a3inv / All.EOSPhysDensThresh, All.SF_EOSGammaEffective);
+            /* convert pressure to comoving pressure */
+            pressure /= pow(All.cf_a3inv, GAMMA_DEFAULT);
+            /* Effective energy */
+            double egyeff = pressure / (SphP[i].Density * (GAMMA_DEFAULT-1.0) );
+            /* And we overwrite ONLY IF egyeff
+             * is higher than its current energy */
+            unew = DMAX(unew, egyeff);
+        }
+
+#endif 
         
         
         
@@ -136,9 +152,27 @@ void do_the_cooling_for_particle(int i)
 #endif
         
 
+
+        
+#ifdef RT_INFRARED /* assume (for now) that all radiated/absorbed energy comes from the IR bin [not really correct, this should just be the dust term] */
+        double de_u = -(unew-SphP[i].InternalEnergy) * P[i].Mass; /* energy gained by gas needs to be subtracted from radiation */
+        if(de_u<=-0.99*SphP[i].E_gamma[RT_FREQ_BIN_INFRARED]) {de_u=-0.99*SphP[i].E_gamma[RT_FREQ_BIN_INFRARED]; unew=DMAX(0.01*SphP[i].InternalEnergy , SphP[i].InternalEnergy-de_u/P[i].Mass);}
+        SphP[i].E_gamma[RT_FREQ_BIN_INFRARED] += de_u; /* energy gained by gas is lost here */
+#if defined(RT_EVOLVE_ENERGY)
+        SphP[i].E_gamma_Pred[RT_FREQ_BIN_INFRARED] = SphP[i].E_gamma[RT_FREQ_BIN_INFRARED]; /* updated drifted */
+#elif defined(RT_EVOLVE_INTENSITIES)
+        int k_tmp; for(k_tmp=0;k_tmp<N_RT_INTENSITY_BINS;k_tmp++) {SphP[i].Intensity[RT_FREQ_BIN_INFRARED][k_tmp] += de_u/RT_INTENSITY_BINS_DOMEGA; SphP[i].Intensity_Pred[RT_FREQ_BIN_INFRARED][k_tmp] += de_u/RT_INTENSITY_BINS_DOMEGA;}
+#endif
+        double momfac = de_u / All.cf_atime; int kv; // add leading-order relativistic corrections here, accounting for gas motion in the addition/subtraction to the flux
+#if defined(RT_EVOLVE_FLUX)
+        for(kv=0;kv<3;kv++) {SphP[i].Flux[RT_FREQ_BIN_INFRARED][kv] += momfac*SphP[i].VelPred[kv]; SphP[i].Flux_Pred[RT_FREQ_BIN_INFRARED][kv] += momfac*SphP[i].VelPred[kv];}
+#endif
+        momfac = 1. - de_u / (P[i].Mass * C_LIGHT_CODE_REDUCED*C_LIGHT_CODE_REDUCED); // back-reaction on gas from emission
+        for(kv=0;kv<3;kv++) {P[i].Vel[kv] *= momfac; SphP[i].VelPred[kv] *= momfac;}
+#endif
         
         
-        /* InternalEnergy, InternalEnergyPred, Pressure, ne are now immediately updated; however, if COOLING_OPERATOR_SPLIT
+	/* InternalEnergy, InternalEnergyPred, Pressure, ne are now immediately updated; however, if COOLING_OPERATOR_SPLIT
          is set, then DtInternalEnergy carries information from the hydro loop which is only half-stepped here, so is -not- updated. 
          if the flag is not set (default), then the full hydro-heating is accounted for in the cooling loop, so it should be re-zeroed here */
         SphP[i].InternalEnergy = unew;
@@ -147,13 +181,15 @@ void do_the_cooling_for_particle(int i)
 #ifndef COOLING_OPERATOR_SPLIT
         SphP[i].DtInternalEnergy = 0;
 #endif
-        
-        
+       
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(FLAG_NOT_IN_PUBLIC_CODE_HII_REGIONS) 
+        /* count off time which has passed since ionization 'clock' */
+        if(SphP[i].DelayTimeHII > 0) SphP[i].DelayTimeHII -= dtime;
+        if(SphP[i].DelayTimeHII < 0) SphP[i].DelayTimeHII = 0;
+#endif // GALSF_FB_FIRE_RT_HIIHEATING || CHIMES_HII_REGIONS 
         
     } // closes if((P[i].TimeBin)&&(dt>0)&&(P[i].Mass>0)&&(P[i].Type==0)) check
 }
-
-
 
 
 
@@ -188,17 +224,17 @@ double DoCooling(double u_old, double rho, double dt, double ne_guess, int targe
 #endif
     return DMAX(u,All.MinEgySpec);
 #endif
-    
+
     rho *= All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam;	/* convert to physical cgs units */
     u_old *= All.UnitPressure_in_cgs / All.UnitDensity_in_cgs;
     dt *= All.UnitTime_in_s / All.HubbleParam;
     double nHcgs = HYDROGEN_MASSFRAC * rho / PROTONMASS;	/* hydrogen number dens in cgs units */
     ratefact = nHcgs * nHcgs / rho;
-    
+
     u = u_old; u_lower = u; u_upper = u; /* initialize values */
     LambdaNet = CoolingRateFromU(u, rho, ne_guess, target);
 
-    /* bracketing */
+ /* bracketing */
     if(u - u_old - ratefact * LambdaNet * dt < 0)	/* heating */
     {
         u_upper *= sqrt(1.1); u_lower /= sqrt(1.1);
@@ -232,12 +268,20 @@ double DoCooling(double u_old, double rho, double dt, double ne_guess, int targe
     /* crash condition */
     if(iter >= MAXITER) {printf("failed to converge in DoCooling(): u_in=%g rho_in=%g dt=%g ne_in=%g target=%d \n",u_old,rho,dt,ne_guess,target); endrun(10);}
     double specific_energy_codeunits_toreturn = u * All.UnitDensity_in_cgs / All.UnitPressure_in_cgs;    /* in internal units */
-    
+
+#ifdef RT_CHEM_PHOTOION
+    /* set variables used by RT routines; this must be set only -outside- of iteration, since this is the key chemistry update */
+    double u_in=specific_energy_codeunits_toreturn, rho_in=SphP[target].Density*All.cf_a3inv, mu=1, temp, ne=SphP[target].Ne, nHI=SphP[target].HI, nHII=SphP[target].HII, nHeI=1, nHeII=0, nHeIII=0;
+    temp = ThermalProperties(u_in, rho_in, target, &mu, &ne, &nHI, &nHII, &nHeI, &nHeII, &nHeIII);
+    SphP[target].HI = nHI; SphP[target].HII = nHII;
+#ifdef RT_CHEM_PHOTOION_HE
+    SphP[target].HeI = nHeI; SphP[target].HeII = nHeII; SphP[target].HeIII = nHeIII;
+#endif
+#endif
     
     /* safe return */
     return specific_energy_codeunits_toreturn;
 }
-
 
 
 
@@ -257,7 +301,7 @@ double GetCoolingTime(double u_old, double rho, double ne_guess, int target)
     double LambdaNet = CoolingRateFromU(u_old, rho, ne_guess, target);
     if(LambdaNet >= 0) {return 0;} /* net heating due to UV background */
     return u_old / (-(nHcgs * nHcgs / rho) * LambdaNet) * All.HubbleParam / All.UnitTime_in_s;
-#endif
+#endif 
 }
 
 
@@ -315,10 +359,9 @@ double DoInstabilityCooling(double m_old, double u, double rho, double dt, doubl
 
 
 
-
 double get_mu(double T_guess, double rho, double *ne_guess, int target)
 {
-    double X=HYDROGEN_MASSFRAC, Y=1.-X, Z=0, fmol;
+ double X=HYDROGEN_MASSFRAC, Y=1.-X, Z=0, fmol;
     
 #ifdef METALS
     if(target >= 0)
@@ -338,7 +381,6 @@ double get_mu(double T_guess, double rho, double *ne_guess, int target)
     return 1. / ( X*(1-0.5*fmol) + Y/4. + *ne_guess*HYDROGEN_MASSFRAC + Z/(16.+12.*fmol) ); // since our ne is defined in some routines with He, should multiply by universal
 }
 
-
 double yhelium(int target)
 {
 #ifdef COOL_METAL_LINES_BY_SPECIES
@@ -348,17 +390,16 @@ double yhelium(int target)
 #endif
 }
 
-
-
 /* this function determines the electron fraction, and hence the mean molecular weight. With it arrives at a self-consistent temperature.
  * Ionization abundances and the rates for the emission are also computed */
 double convert_u_to_temp(double u, double rho, int target, double *ne_guess, double *nH0_guess, double *nHp_guess, double *nHe0_guess, double *nHep_guess, double *nHepp_guess)
 {
     int iter = 0;
     double temp, temp_old, temp_old_old = 0, temp_new, max = 0, ne_old, mu;
-    double u_input = u, rho_input = rho, temp_guess = GAMMA_MINUS1 / BOLTZMANN * u * PROTONMASS;
+    double u_input = u, rho_input = rho, temp_guess;
+    temp_guess = (GAMMA(target)-1) / BOLTZMANN * u * PROTONMASS;
     mu = get_mu(temp_guess, rho, ne_guess, target);
-    temp = GAMMA_MINUS1 / BOLTZMANN * u * PROTONMASS * mu;
+    temp = (GAMMA(target)-1) / BOLTZMANN * u * PROTONMASS * mu;
     
     do
     {
@@ -367,7 +408,7 @@ double convert_u_to_temp(double u, double rho, int target, double *ne_guess, dou
         temp_old = temp;
         
         mu = get_mu(temp, rho, ne_guess, target);
-        temp_new = GAMMA_MINUS1 / BOLTZMANN * u * PROTONMASS * mu;
+        temp_new = (GAMMA(target)-1) / BOLTZMANN * u * PROTONMASS * mu;
         
         max = DMAX(max, temp_new * mu * HYDROGEN_MASSFRAC * fabs((*ne_guess - ne_old) / (temp_new - temp_old + 1.0)));
         temp = temp_old + (temp_new - temp_old) / (1 + max);
@@ -389,8 +430,6 @@ double convert_u_to_temp(double u, double rho, int target, double *ne_guess, dou
     if(log10(temp)<Tmin) temp=pow(10.0,Tmin);
     return temp;
 }
-
-
 
 /* this function computes the actual ionization states, relative abundances, and returns the ionization/recombination rates if needed */
 double find_abundances_and_rates(double logT, double rho, int target, double shieldfac, int return_cooling_mode,
@@ -422,9 +461,7 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
     j = (int) t;
     if(j<0){j=0;}
     if(j>NCOOLTAB){
-#ifndef IO_REDUCED_MODE
-        printf("warning: j>NCOOLTAB : j=%d t %g Tlow %g Thi %g logT %g Tmin %g deltaT %g \n",j,t,Tmin+deltaT*j,Tmin+deltaT*(j+1),logT,Tmin,deltaT);fflush(stdout);
-#endif
+        PRINT_WARNING("j>NCOOLTAB : j=%d t %g Tlow %g Thi %g logT %g Tmin %g deltaT %g \n",j,t,Tmin+deltaT*j,Tmin+deltaT*(j+1),logT,Tmin,deltaT);fflush(stdout);
         j=NCOOLTAB;
     }
     Tlow = Tmin + deltaT * j;
@@ -446,13 +483,13 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
     {
         double NH_SS_z;
         if(gJH0>0)
-            NH_SS_z = NH_SS*pow(local_gammamultiplier*gJH0/1.0e-12,0.66)*pow(10.,0.173*(logT-4.));
+            {NH_SS_z = NH_SS*pow(local_gammamultiplier*gJH0/1.0e-12,0.66)*pow(10.,0.173*(logT-4.));}
         else
-            NH_SS_z = NH_SS*pow(10.,0.173*(logT-4.));
+            {NH_SS_z = NH_SS*pow(10.,0.173*(logT-4.));}
         double q_SS = nHcgs/NH_SS_z;
-        shieldfac = 1./(1.+q_SS*(1.+q_SS/2.*(1.+q_SS/3.*(1.+q_SS/4.*(1.+q_SS/5.*(1.+q_SS/6.*q_SS))))));
+        shieldfac = 1./(1.+q_SS*(1.+q_SS/2.*(1.+q_SS/3.*(1.+q_SS/4.*(1.+q_SS/5.*(1.+q_SS/6.*q_SS)))))); // this is exp(-q) down to ~1e-5, then a bit shallower, but more than sufficient approximation here //
 #ifdef COOL_LOW_TEMPERATURES
-        if(logT < Tmin+1) shieldfac *= (logT-Tmin); // make cutoff towards Tmin more continuous //
+        if(logT < Tmin+1) shieldfac *= (logT-Tmin); // make cutoff towards Tmin more continuous: PFH ??? //
 #endif
 #ifdef GALSF_EFFECTIVE_EQS
         shieldfac = 1; // self-shielding is implicit in the sub-grid model already //
@@ -460,9 +497,23 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
     }
     n_elec = *ne_guess; neold = n_elec; niter = 0;
     double dt = 0, fac_noneq_cgs = 0, necgs = n_elec * nHcgs; /* more initialized quantities */
-    if(target >= 0) {dt = (P[target].TimeBin ? (1 << P[target].TimeBin) : 0) * All.Timebase_interval / All.cf_hubble_a;} // dtime [code units]
+    if(target >= 0) {dt = (P[target].TimeBin ? (((integertime) 1) << P[target].TimeBin) : 0) * All.Timebase_interval / All.cf_hubble_a;} // dtime [code units]
     fac_noneq_cgs = (dt * All.UnitTime_in_s / All.HubbleParam) * necgs; // factor needed below to asses whether timestep is larger/smaller than recombination time
     
+#if defined(RT_CHEM_PHOTOION)
+    double c_light_ne=0, Sigma_particle=0, abs_per_kappa_dt=0;
+    if(target >= 0)
+    {
+        double L_particle = Get_Particle_Size(target)*All.cf_atime; // particle effective size/slab thickness
+        double cx_to_kappa = HYDROGEN_MASSFRAC / PROTONMASS * All.UnitMass_in_g / All.HubbleParam; // pre-factor for converting cross sections into opacities
+        Sigma_particle = cx_to_kappa * P[target].Mass / (M_PI*L_particle*L_particle); // effective surface density through particle
+        abs_per_kappa_dt = cx_to_kappa * C_LIGHT_CODE_REDUCED * (SphP[target].Density*All.cf_a3inv) * dt; // fractional absorption over timestep
+        nH0 = SphP[target].HI; // need to initialize a value for the iteration below
+#ifdef RT_CHEM_PHOTOION_HE
+        nHe0 = SphP[target].HeI; nHep = SphP[target].HeII; // need to intialize a value for the iteration below
+#endif
+    }
+#endif
     
     /* evaluate number densities iteratively (cf KWH eqns 33-38) in units of nH */
     do
@@ -476,15 +527,9 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
         geH0 = flow * GammaeH0[j] + fhi * GammaeH0[j + 1];
         geHe0 = flow * GammaeHe0[j] + fhi * GammaeHe0[j + 1];
         geHep = flow * GammaeHep[j] + fhi * GammaeHep[j + 1];
-#ifdef COOL_LOW_TEMPERATURES
-        // make cutoff towards Tmin more continuous //
-        if(logT < Tmin+1) {
-            geH0 *= (logT-Tmin);
-            geHe0 *= (logT-Tmin);
-            geHep *= (logT-Tmin);
-        }
+#ifdef COOL_LOW_TEMPERATURES // make cutoff towards Tmin more continuous: PFH ??? //
+        if(logT < Tmin+1) {geH0 *= (logT-Tmin); geHe0 *= (logT-Tmin); geHep *= (logT-Tmin);}
 #endif
-        
         fac_noneq_cgs = (dt * All.UnitTime_in_s / All.HubbleParam) * necgs; // factor needed below to asses whether timestep is larger/smaller than recombination time
         if(necgs <= 1.e-25 || J_UV == 0)
         {
@@ -497,9 +542,61 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
             gJHe0ne = gJHe0 * local_gammamultiplier / necgs * shieldfac;
             gJHepne = gJHep * local_gammamultiplier / necgs * shieldfac;
         }
+#if defined(RT_DISABLE_UV_BACKGROUND)
+        gJH0ne = gJHe0ne = gJHepne = 0;
+#endif
+#if defined(RT_CHEM_PHOTOION)
+        /* add in photons from explicit radiative transfer (on top of assumed background) */
+        if(target >= 0)
+        {
+            int k;
+            c_light_ne = C_LIGHT / ((MIN_REAL_NUMBER + necgs) * All.UnitLength_in_cm / All.HubbleParam); // want physical cgs units for quantities below
+            double gJH0ne_0=gJH0 * local_gammamultiplier / (MIN_REAL_NUMBER + necgs), gJHe0ne_0=gJHe0 * local_gammamultiplier / (MIN_REAL_NUMBER + necgs), gJHepne_0=gJHep * local_gammamultiplier / (MIN_REAL_NUMBER + necgs); // need a baseline, so we don't over-shoot below
+#if defined(RT_DISABLE_UV_BACKGROUND)
+            gJH0ne_0=gJHe0ne_0=gJHepne_0=MAX_REAL_NUMBER;
+#endif
+            for(k = 0; k < N_RT_FREQ_BINS; k++)
+            {
+                if((k==RT_FREQ_BIN_H0)||(k==RT_FREQ_BIN_He0)||(k==RT_FREQ_BIN_He1)||(k==RT_FREQ_BIN_He2))
+                {
+                    double c_ne_time_n_photons_vol = c_light_ne * rt_return_photon_number_density(target,k); // gives photon flux
+                    double cross_section_ion, dummy, thold=1.0e20;
+#ifdef GALSF
+                    if(All.ComovingIntegrationOn) {thold=1.0e10;}
+#endif
+                    if(G_HI[k] > 0)
+                    {
+                        cross_section_ion = nH0 * rt_sigma_HI[k];
+                        dummy = rt_sigma_HI[k] * c_ne_time_n_photons_vol;// egy per photon x cross section x photon flux (w attenuation factors already included in flux/energy update:) * slab_averaging_function(cross_section_ion * Sigma_particle); // * slab_averaging_function(cross_section_ion * abs_per_kappa_dt);
+                        if(dummy > thold*gJH0ne_0) {dummy = thold*gJH0ne_0;}
+                        gJH0ne += dummy;
+                    }
+#ifdef RT_CHEM_PHOTOION_HE
+                    if(G_HeI[k] > 0)
+                    {
+                        cross_section_ion = nHe0 * rt_sigma_HeI[k];
+                        dummy = rt_sigma_HeI[k] * c_ne_time_n_photons_vol;// * slab_averaging_function(cross_section_ion * Sigma_particle); // * slab_averaging_function(cross_section_ion * abs_per_kappa_dt);
+                        if(dummy > thold*gJHe0ne_0) {dummy = thold*gJHe0ne_0;}
+                        gJHe0ne += dummy;
+                    }
+                    if(G_HeII[k] > 0)
+                    {
+                        cross_section_ion = nHep * rt_sigma_HeII[k];
+                        dummy = rt_sigma_HeII[k] * c_ne_time_n_photons_vol;// * slab_averaging_function(cross_section_ion * Sigma_particle); // * slab_averaging_function(cross_section_ion * abs_per_kappa_dt);
+                        if(dummy > thold*gJHepne_0) {dummy = thold*gJHepne_0;}
+                        gJHepne += dummy;
+                    }
+#endif
+                }
+            }
+        }
+#endif
         
         
         nH0 = aHp / (MIN_REAL_NUMBER + aHp + geH0 + gJH0ne);	/* eqn (33) */
+#ifdef RT_CHEM_PHOTOION
+        if(target >= 0) {nH0 = (SphP[target].HI + fac_noneq_cgs * aHp) / (1 + fac_noneq_cgs * (aHp + geH0 + gJH0ne));} // slightly more general formulation that gives linear update but interpolates to equilibrium solution when dt >> dt_recombination
+#endif
         nHp = 1.0 - nH0;		/* eqn (34) */
         
         if( ((gJHe0ne + geHe0) <= MIN_REAL_NUMBER) || (aHepp <= MIN_REAL_NUMBER) ) 	/* no ionization at all */
@@ -514,6 +611,20 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
             nHe0 = nHep * (aHep + ad) / (geHe0 + gJHe0ne);	/* eqn (36) */
             nHepp = nHep * (geHep + gJHepne) / aHepp;	/* eqn (37) */
         }
+#if defined(RT_CHEM_PHOTOION) && defined(RT_CHEM_PHOTOION_HE)
+        if(target >= 0)
+        {
+            double yHe = yhelium(target); // will use helium fraction below
+            nHep = SphP[target].HeII + yHe * fac_noneq_cgs * (geHe0 + gJHe0ne) - SphP[target].HeIII * (fac_noneq_cgs*(geHe0 + gJHe0ne - aHepp) / (1.0 + fac_noneq_cgs*aHepp));
+            nHep /= 1.0 + fac_noneq_cgs*(geHe0 + gJHe0ne + aHep + ad + geHep + gJHepne) + (fac_noneq_cgs*(geHe0 + gJHe0ne - aHepp) / (1.0 + fac_noneq_cgs*aHepp)) * fac_noneq_cgs*(geHep + gJHepne);
+            if(nHep < 0) {nHep=0;} // check if this exceeded valid limits (can happen in 'overshoot' during iteration)
+            if(nHep > yHe) {nHep=yHe;} // check if this exceeded valid limits (can happen in 'overshoot' during iteration)
+            nHepp = (SphP[target].HeIII + SphP[target].HeII * fac_noneq_cgs*(geHep + gJHepne)) / (1. + fac_noneq_cgs*aHepp);
+            if(nHepp < 0) {nHepp=0;} // check if this exceeded valid limits (can happen in 'overshoot' during iteration)
+            if(nHepp > yHe-nHep) {nHepp=yHe-nHep;} // check if this exceeded valid limits (can happen in 'overshoot' during iteration)
+            nHe0 = yHe - (nHep + nHepp); // remainder is neutral
+        }
+#endif
         
         neold = n_elec;
         n_elec = nHp + nHep + 2 * nHepp;	/* eqn (38) */
@@ -570,7 +681,6 @@ double find_abundances_and_rates(double logT, double rho, int target, double shi
 
 
 
-
 /*  this function first computes the self-consistent temperature and abundance ratios, and then it calculates (heating rate-cooling rate)/n_h^2 in cgs units */
 double CoolingRateFromU(double u, double rho, double ne_guess, int target)
 {
@@ -578,6 +688,7 @@ double CoolingRateFromU(double u, double rho, double ne_guess, int target)
     double temp = convert_u_to_temp(u, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess);
     return CoolingRate(log10(temp), rho, ne_guess, target);
 }
+
 
 
 /*  this function computes the self-consistent temperature and electron fraction */ 
@@ -593,9 +704,7 @@ double ThermalProperties(double u, double rho, int target, double *mu_guess, dou
 
 
 
-
 extern FILE *fd;
-
 
 
 
@@ -610,7 +719,10 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
     LambdaMol=0; LambdaMetal=0; LambdaCmptn=0; NH_SS_z=NH_SS;
     if(logT <= Tmin) {logT = Tmin + 0.5 * deltaT;}	/* floor at Tmin */
     if(!isfinite(rho)) {return 0;} 
-
+    T = pow(10.0, logT);
+    
+    /* some blocks below to define useful variables before calculation of cooling rates: */
+    
 #ifdef COOL_METAL_LINES_BY_SPECIES
     double *Z;
     if(target>=0)
@@ -632,15 +744,33 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
     else
         NH_SS_z=NH_SS*pow(10.,0.173*(logT-4.));
     double q_SS = nHcgs/NH_SS_z;
-    shieldfac = 1./(1.+q_SS*(1.+q_SS/2.*(1.+q_SS/3.*(1.+q_SS/4.*(1.+q_SS/5.*(1.+q_SS/6.*q_SS))))));
+    shieldfac = 1./(1.+q_SS*(1.+q_SS/2.*(1.+q_SS/3.*(1.+q_SS/4.*(1.+q_SS/5.*(1.+q_SS/6.*q_SS)))))); // this is exp(-q) down to ~1e-5, then a bit shallower, but more than sufficient approximation here //
 #ifdef GALSF_EFFECTIVE_EQS
     shieldfac = 1; // self-shielding is implicit in the sub-grid model already //
 #endif
     
-
+    
+    
+#if defined(COOL_METAL_LINES_BY_SPECIES) && defined(COOL_LOW_TEMPERATURES)
+    double Tdust = 30., LambdaDust = 0.; /* set variables needed for dust heating/cooling. if dust cooling not calculated, default to 0 */
+#if defined(SINGLE_STAR_SINK_DYNAMICS)
+    Tdust = 10.; // runs looking at colder clouds, use a colder default dust temp //
+#endif
+#endif
 
     
-    T = pow(10.0, logT);
+#if defined(RT_CHEM_PHOTOION) || defined(RT_PHOTOELECTRIC)
+    double Sigma_particle = 0, abs_per_kappa_dt = 0, cx_to_kappa = 0;
+    if(target >= 0)
+    {
+        double L_particle = Get_Particle_Size(target)*All.cf_atime; // particle effective size/slab thickness
+        double dt = (P[target].TimeBin ? (((integertime) 1) << P[target].TimeBin) : 0) * All.Timebase_interval / All.cf_hubble_a; // dtime [code units]
+        Sigma_particle = P[target].Mass / (M_PI*L_particle*L_particle); // effective surface density through particle
+        abs_per_kappa_dt = C_LIGHT_CODE_REDUCED * (SphP[target].Density*All.cf_a3inv) * dt; // fractional absorption over timestep
+        cx_to_kappa = HYDROGEN_MASSFRAC / PROTONMASS * All.UnitMass_in_g / All.HubbleParam; // pre-factor for converting cross sections into opacities
+    }
+#endif
+    
     if(logT < Tmax)
     {
         /* get ionization states for H and He with associated ionization, collision, recombination, and free-free heating/cooling */
@@ -657,6 +787,9 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
             LambdaMetal *= n_elec;
             /* (modified now to correct out tabulated ne so that calculated ne can be inserted; ni not used b/c it should vary species-to-species */
             Lambda += LambdaMetal;
+#if defined(OUTPUT_COOLRATE_DETAIL)
+            if(target >= 0) {SphP[target].MetalCoolingRate = LambdaMetal;}
+#endif
         }
 #endif
         
@@ -666,18 +799,17 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
             /* approx to cooling function for solar metallicity and nH=1 cm^(-3) -- want to do something
              much better, definitely, but for now use this just to get some idea of system with cooling to very low-temp */
             LambdaMol = 2.8958629e-26/(pow(T/125.21547,-4.9201887)+pow(T/1349.8649,-1.7287826)+pow(T/6450.0636,-0.30749082));//*nHcgs*nHcgs;
-            LambdaMol *= (1-shieldfac);
-	        LambdaMol *= 1./(1. + nHcgs/700.); // above the critical density, cooling rate suppressed by ~1/n; use critical density of CO[J(1-0)] as a proxy for this
-            double LambdaDust = 0;
+            LambdaMol *= (1-shieldfac) / (1. + nHcgs/700.); // above the critical density, cooling rate suppressed by ~1/n; use critical density of CO[J(1-0)] as a proxy for this
 #ifdef COOL_METAL_LINES_BY_SPECIES
-            LambdaMol *= (1+Z[0]/All.SolarAbundances[0])*(0.001 + 0.1*nHcgs/(1.0+nHcgs)
-                            + 0.09*nHcgs/(1.0+0.1*nHcgs)
+            LambdaMol *= (1+Z[0]/All.SolarAbundances[0])*(0.001 + 0.1*nHcgs/(1.0+nHcgs) + 0.09*nHcgs/(1.0+0.1*nHcgs)
                             + (Z[0]/All.SolarAbundances[0])*(Z[0]/All.SolarAbundances[0])/(1.0+nHcgs));
-            /* add dust cooling as well */
-            double Tdust = 30.;
-            if(T > Tdust) {LambdaDust = 1.116e-32 * (T-Tdust)*sqrt(T)*(1.-0.8*exp(-75./T)) * (Z[0]/All.SolarAbundances[0]);}  // Meijerink & Spaans 2005; Hollenbach & McKee 1979,1989 //
+            LambdaDust = 1.116e-32 * (Tdust-T) * sqrt(T)*(1.-0.8*exp(-75./T)) * (Z[0]/All.SolarAbundances[0]);  // Meijerink & Spaans 2005; Hollenbach & McKee 1979,1989 //
+#ifdef RT_INFRARED
+            if(target >= 0) {LambdaDust = get_rt_ir_lambdadust_effective(T, rho, &n_elec, target);} // call our specialized subroutine, because radiation and gas energy fields are co-evolving and tightly-coupled here //
 #endif
-            Lambda += LambdaMol + LambdaDust;
+            if(LambdaDust<0) {Lambda -= LambdaDust;} /* add the -positive- Lambda-dust associated with cooling */
+#endif
+            Lambda += LambdaMol;
         }
 #endif
         
@@ -696,6 +828,45 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
 
 
         if(J_UV != 0) {Heat += local_gammamultiplier * (nH0 * epsH0 + nHe0 * epsHe0 + nHep * epsHep) / nHcgs * shieldfac;} // shieldfac allows for self-shielding from background
+#if defined(RT_DISABLE_UV_BACKGROUND)
+        Heat = 0;
+#endif
+#if defined(RT_CHEM_PHOTOION)
+        /* add in photons from explicit radiative transfer (on top of assumed background) */
+        if((target >= 0) && (nHcgs > MIN_REAL_NUMBER))
+        {
+            int k; double c_light_nH = C_LIGHT / (nHcgs * All.UnitLength_in_cm / All.HubbleParam) * All.UnitEnergy_in_cgs / All.HubbleParam; // want physical cgs units for quantities below
+            for(k = 0; k < N_RT_FREQ_BINS; k++)
+            {
+                if((k==RT_FREQ_BIN_H0)||(k==RT_FREQ_BIN_He0)||(k==RT_FREQ_BIN_He1)||(k==RT_FREQ_BIN_He2))
+                {
+                    double c_nH_time_n_photons_vol = c_light_nH * rt_return_photon_number_density(target,k); // gives photon flux
+                    double cross_section_ion, kappa_ion, dummy;
+                    if(G_HI[k] > 0)
+                    {
+                        cross_section_ion = nH0 * rt_sigma_HI[k];
+                        kappa_ion = cx_to_kappa * cross_section_ion;
+                        dummy = G_HI[k] * cross_section_ion * c_nH_time_n_photons_vol;// (egy per photon x cross section x photon flux) :: attenuation factors [already in flux/energy update]: * slab_averaging_function(kappa_ion * Sigma_particle); // egy per photon x cross section x photon flux (w attenuation factors) // * slab_averaging_function(kappa_ion * abs_per_kappa_dt);
+                        Heat += dummy;
+                    }
+                    if(G_HeI[k] > 0)
+                    {
+                        cross_section_ion = nHe0 * rt_sigma_HeI[k];
+                        kappa_ion = cx_to_kappa * cross_section_ion;
+                        dummy = G_HeI[k] * cross_section_ion * c_nH_time_n_photons_vol;// * slab_averaging_function(kappa_ion * Sigma_particle); // * slab_averaging_function(kappa_ion * abs_per_kappa_dt);
+                        Heat += dummy;
+                    }
+                    if(G_HeII[k] > 0)
+                    {
+                        cross_section_ion = nHep * rt_sigma_HeII[k];
+                        kappa_ion = cx_to_kappa * cross_section_ion;
+                        dummy = G_HeII[k] * cross_section_ion * c_nH_time_n_photons_vol;// * slab_averaging_function(kappa_ion*Sigma_particle); // * slab_averaging_function(kappa_ion * abs_per_kappa_dt);
+                        Heat += dummy;
+                    }
+                }
+            }
+        }
+#endif
         
 
 #ifdef COOL_LOW_TEMPERATURES
@@ -704,21 +875,46 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
         if(logT <= 5.2)
         {
             // multiplied by background of ~5eV/cm^3 (Goldsmith & Langer (1978),  van Dishoeck & Black (1986) //
-            double prefac_CR=1; if(All.ComovingIntegrationOn) {if(rho < 1000.*All.OmegaBaryon*(All.HubbleParam*HUBBLE)*(All.HubbleParam*HUBBLE)*(3./(8.*M_PI*GRAVITY))*All.cf_a3inv) {prefac_CR=0;}} // in cosmological runs, turn off CR heating for any gas with density unless it's >1000 times the cosmic mean density
+            double prefac_CR=1; if(All.ComovingIntegrationOn) {if(rho < 1000.*All.OmegaBaryon*(All.HubbleParam*HUBBLE_CGS)*(All.HubbleParam*HUBBLE_CGS)*(3./(8.*M_PI*GRAVITY_G))*All.cf_a3inv) {prefac_CR=0;}} // in cosmological runs, turn off CR heating for any gas with density unless it's >1000 times the cosmic mean density
             Heat += prefac_CR * 1.0e-16 * (0.98 + 1.65*n_elec*HYDROGEN_MASSFRAC) / (1.e-2 + nHcgs) * 9.0e-12;
         }
 #endif
       
         
+#if defined(RT_HARD_XRAY) || defined(RT_SOFT_XRAY) // account for Compton heating by X-rays:
+        double u_gamma_xr=0, Tc_xr=0, prefac_for_compton = 1.35e-23 * (SphP[target].Density*All.cf_a3inv/P[target].Mass) * All.UnitPressure_in_cgs * All.HubbleParam*All.HubbleParam  / nHcgs; // convert E_gamma to (u_gamma*c)*sigma_Thompson*(4*kB)/(me*c^2) in CGS (last 1/n is to make it in appropriate "Lambda" units)
+#if defined(RT_HARD_XRAY)
+        u_gamma_xr=SphP[target].E_gamma[RT_FREQ_BIN_HARD_XRAY]; Tc_xr=1.7e7; if(T<Tc_xr) {Heat += prefac_for_compton*u_gamma_xr*(Tc_xr-T);}
+#endif
+#if defined(RT_SOFT_XRAY)
+        u_gamma_xr=SphP[target].E_gamma[RT_FREQ_BIN_SOFT_XRAY]; Tc_xr=3.6e6; if(T<Tc_xr) {Heat += prefac_for_compton*u_gamma_xr*(Tc_xr-T);}
+#endif
+#endif
 
         
 #if defined(COOL_METAL_LINES_BY_SPECIES) && defined(COOL_LOW_TEMPERATURES)
-        /* Dust collisional heating */
-        double Tdust = 30.;
-        if(T < Tdust) {Heat += 1.116e-32 * (Tdust-T)*sqrt(T)*(1.-0.8*exp(-75./T)) * (Z[0]/All.SolarAbundances[0]);} // Meijerink & Spaans 2005; Hollenbach & McKee 1979,1989 //
+        if(LambdaDust>0) {Heat += LambdaDust;} /* Dust collisional heating (Tdust > Tgas) */
 #endif
+
         
         
+#if defined(FLAG_NOT_IN_PUBLIC_CODE) || defined(RT_PHOTOELECTRIC)
+        /* Photoelectric heating following Bakes & Thielens 1994 (also Wolfire 1995); now with 'update' from Wolfire 2005 for PAH [fudge factor 0.5 below] */
+        if((target >= 0) && (T < 1.0e6))
+        {
+#ifdef RT_PHOTOELECTRIC
+            double photoelec = SphP[target].E_gamma[RT_FREQ_BIN_PHOTOELECTRIC] * (SphP[target].Density*All.cf_a3inv/P[target].Mass) * All.UnitPressure_in_cgs * All.HubbleParam*All.HubbleParam / 3.9e-14; // convert to Habing field //
+            if(photoelec > 0) {if(photoelec > 1.0e4) {photoelec = 1.e4;}}
+#endif
+            if(photoelec > 0)
+            {
+                double LambdaPElec = 1.3e-24 * photoelec / nHcgs * P[target].Metallicity[0]/All.SolarAbundances[0];
+                double x_photoelec = photoelec * sqrt(T) / (0.5 * (1.0e-12+n_elec) * nHcgs);
+                LambdaPElec *= 0.049/(1+pow(x_photoelec/1925.,0.73)) + 0.037*pow(T/1.0e4,0.7)/(1+x_photoelec/5000.);
+                Heat += LambdaPElec;
+            }
+        }
+#endif
     }
   else				/* here we're outside of tabulated rates, T>Tmax K */
     {
@@ -746,9 +942,16 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
       Lambda = LambdaFF + LambdaCmptn;
     }
     
+
+
+
     
     double Q = Heat - Lambda;
-#ifdef COOL_LOW_TEMPERATURES
+#if defined(OUTPUT_COOLRATE_DETAIL)
+    if (target>=0){SphP[target].CoolingRate = Lambda; SphP[target].HeatingRate = Heat;}
+#endif
+
+#if defined(COOL_LOW_TEMPERATURES) && !defined(FLAG_NOT_IN_PUBLIC_CODE)
     /* if we are in the optically thick limit, we need to modify the cooling/heating rates according to the appropriate limits; 
         this flag does so by using a simple approximation. we consider the element as if it were a slab, with a column density 
         calculated from the simulation properties and the Sobolev approximation. we then assume it develops an equilibrium internal 
@@ -772,8 +975,8 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
      */
     if( (nHcgs > 0.1) && (target >= 0) )  /* don't bother at very low densities, since youre not optically thick, and protect from target=-1 with GALSF_EFFECTIVE_EQS */
     {
-        double surface_density = evaluate_NH_from_GradRho(SphP[target].Gradients.Density,PPP[target].Hsml,SphP[target].Density,PPP[target].NumNgb,1);
-        surface_density *= All.UnitDensity_in_cgs * All.UnitLength_in_cm * All.HubbleParam; // converts to cgs
+        double surface_density = evaluate_NH_from_GradRho(SphP[target].Gradients.Density,PPP[target].Hsml,SphP[target].Density,PPP[target].NumNgb,1,target);
+        surface_density *= 0.2 * All.UnitDensity_in_cgs * All.UnitLength_in_cm * All.HubbleParam; // converts to cgs; 0.2 is a tuning factor so that the Masunaga & Inutsuka 2000 solution is reproduced
         double effective_area = 2.3 * PROTONMASS / surface_density; // since cooling rate is ultimately per-particle, need a particle-weight here
         double kappa_eff; // effective kappa, accounting for metal abundance, temperature, and density //
         if(T < 1500.)
@@ -796,11 +999,20 @@ double CoolingRate(double logT, double rho, double n_elec_guess, int target)
         if(Q > 0) {if(Q > Lambda_Thick_BlackBody) {Q=Lambda_Thick_BlackBody;}} else {if(Q < -Lambda_Thick_BlackBody) {Q=-Lambda_Thick_BlackBody;}}
     }
 #endif
+
+#if defined(OUTPUT_COOLRATE_DETAIL)
+    if (target>=0){SphP[target].NetHeatingRateQ = Q;}
+#endif
     
 #ifndef COOLING_OPERATOR_SPLIT
     /* add the hydro energy change directly: this represents an additional heating/cooling term, to be accounted for 
         in the semi-implicit solution determined here. this is more accurate when tcool << tdynamical */
     if(target >= 0) Q += SphP[target].DtInternalEnergy / nHcgs;
+
+#if defined(OUTPUT_COOLRATE_DETAIL)
+    if (target>=0){SphP[target].HydroHeatingRate = SphP[target].DtInternalEnergy / nHcgs;}
+#endif
+
 #endif
     
   return Q;
@@ -839,10 +1051,10 @@ void MakeCoolingTable(void)
 {
     int i;
     double T,Tfact;
-    
-    if(All.MinGasTemp > 0.0) {Tmin = log10(All.MinGasTemp);} else {Tmin=1.0;}    
+
+    if(All.MinGasTemp > 0.0) {Tmin = log10(All.MinGasTemp);} else {Tmin=1.0;} 
     deltaT = (Tmax - Tmin) / NCOOLTAB;
-    //double ethmin = pow(10.0, Tmin) * (1. + YHELIUM_0) / ((1. + 4. * YHELIUM_0) * (PROTONMASS / BOLTZMANN) * GAMMA_MINUS1); /* minimum internal energy for neutral gas */
+    
     /* minimum internal energy for neutral gas */
     for(i = 0; i <= NCOOLTAB; i++)
     {
@@ -901,7 +1113,7 @@ void ReadMultiSpeciesTables(int iT)
     FILE *fdcool; char *fname;
     
     fname=GetMultiSpeciesFilename(iT,0);
-    if(ThisTask == 0) printf("Opening Cooling Table %s \n",fname);
+    if(ThisTask == 0) printf(" ..opening Cooling Table %s \n",fname);
     if(!(fdcool = fopen(fname, "r"))) {
         printf(" Cannot read species cooling table in file `%s'\n", fname); endrun(456);}
     for(i=0;i<kspecies;i++) {
@@ -925,7 +1137,7 @@ void ReadMultiSpeciesTables(int iT)
      */
     if (All.ComovingIntegrationOn && i<48) {
         fname=GetMultiSpeciesFilename(iT+1,0);
-        if(ThisTask == 0) printf("Opening (z+) Cooling Table %s \n",fname);
+        if(ThisTask == 0) printf(" ..opening (z+) Cooling Table %s \n",fname);
         if(!(fdcool = fopen(fname, "r"))) {
             printf(" Cannot read species 1 cooling table in file `%s'\n", fname); endrun(456);}
         for(i=0;i<kspecies;i++) {
@@ -977,6 +1189,7 @@ static float gH0[TABLESIZE], gHe[TABLESIZE], gHep[TABLESIZE];
 static float eH0[TABLESIZE], eHe[TABLESIZE], eHep[TABLESIZE];
 static int nheattab;		/* length of table */
 
+
 void ReadIonizeParams(char *fname)
 {
     int i;
@@ -1006,8 +1219,7 @@ void ReadIonizeParams(char *fname)
         else
             break;
     
-    if(ThisTask == 0)
-        printf("\n\nread ionization table with %d entries in file `%s'.\n\n", nheattab, fname);
+    if(ThisTask == 0) printf(" ..read ionization table with %d entries in file `%s'.\n", nheattab, fname);
 }
 
 
@@ -1174,12 +1386,10 @@ void IonizeParamsFunction(void)
 
 
 
-
 void InitCool(void)
 {
-    if(ThisTask == 0)
-        printf("Initializing cooling ...\n");
-    
+    if(ThisTask == 0) printf("Initializing cooling ...\n");
+
     All.Time = All.TimeBegin;
     set_cosmo_factors_for_current_time();
     
@@ -1195,7 +1405,6 @@ void InitCool(void)
     LoadMultiSpeciesTables();
 #endif
 }
-
 
 
 
@@ -1265,6 +1474,5 @@ double GetLambdaSpecies(long k_index, long index_x0y0, long index_x0y1, long ind
 
 
 
-
-
 #endif
+
