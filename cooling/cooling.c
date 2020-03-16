@@ -203,7 +203,7 @@ double DoCooling(double u_old, double rho, double dt, double ne_guess, int targe
     int iter=0, iter_upper=0, iter_lower=0;
     
 #ifdef COOL_GRACKLE
-#ifndef COOLING_OPERATOR_SPLIT
+#ifndef COOLING_OPERATOR_SPLIT       /* remember: this flag is automatically enabled if you are using the SH+03 star formation (GALSF_EFFECTIVE_EQS) */
     /* because grackle uses a pre-defined set of libraries, we can't properly incorporate the hydro heating
      into the cooling subroutine. instead, we will use the approximate treatment below to split the step */
     du = dt * SphP[target].DtInternalEnergy / (All.HubbleParam * All.UnitEnergy_in_cgs / (All.UnitMass_in_g * All.UnitTime_in_s) * (PROTONMASS/HYDROGEN_MASSFRAC));
@@ -223,7 +223,7 @@ double DoCooling(double u_old, double rho, double dt, double ne_guess, int targe
     u = CallGrackle(u_old, rho, dt, ne_guess, target, 0);
 #endif
     return DMAX(u,All.MinEgySpec);
-#endif
+#endif        /* end COOL_GRACKLE flag -> what follows is the default cooling routine without Grackle */
 
     rho *= All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam;	/* convert to physical cgs units */
     u_old *= All.UnitPressure_in_cgs / All.UnitDensity_in_cgs;
