@@ -1407,17 +1407,6 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 #endif
             break;
             
-        case IO_grHM:
-#if (COOL_GRACKLE_CHEMISTRY >= 1)
-            for(n = 0; n < pc; pindex++){
-                if(P[pindex].Type == type){
-                    *fp++ = SphP[pindex].grHM;
-                    n++;
-                }
-            }
-#endif
-            break;
-            
         case IO_grHeI:
 #if (COOL_GRACKLE_CHEMISTRY >= 1)
             for(n = 0; n < pc; pindex++){
@@ -1473,6 +1462,17 @@ void fill_write_buffer(enum iofields blocknr, int *startindex, int pc, int type)
 #endif
             break;
             
+        case IO_grHM:
+#if (COOL_GRACKLE_CHEMISTRY >= 2)
+            for(n = 0; n < pc; pindex++){
+                if(P[pindex].Type == type){
+                    *fp++ = SphP[pindex].grHM;
+                    n++;
+                }
+            }
+#endif
+            break;
+
         case IO_grDI:
 #if (COOL_GRACKLE_CHEMISTRY >= 3)
             for(n = 0; n < pc; pindex++){
@@ -2919,7 +2919,6 @@ int blockpresent(enum iofields blocknr)
             
         case IO_grHI:
         case IO_grHII:
-        case IO_grHM:
         case IO_grHeI:
         case IO_grHeII:
         case IO_grHeIII:
@@ -2932,6 +2931,7 @@ int blockpresent(enum iofields blocknr)
             
         case IO_grH2I:
         case IO_grH2II:
+        case IO_grHM:
 #if (COOL_GRACKLE_CHEMISTRY >= 2)
             return 1;
 #else

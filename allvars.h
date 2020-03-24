@@ -2569,7 +2569,6 @@ extern struct sph_particle_data
 #if (COOL_GRACKLE_CHEMISTRY >= 1)
     gr_float grHI;
     gr_float grHII;
-    gr_float grHM;
     gr_float grHeI;
     gr_float grHeII;
     gr_float grHeIII;
@@ -2577,6 +2576,7 @@ extern struct sph_particle_data
 #if (COOL_GRACKLE_CHEMISTRY >= 2)
     gr_float grH2I;
     gr_float grH2II;
+    gr_float grHM;
 #endif
 #if (COOL_GRACKLE_CHEMISTRY >= 3)
     gr_float grDI;
