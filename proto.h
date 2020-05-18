@@ -470,6 +470,9 @@ struct addFB_evaluate_data_in_
 #ifdef GALSF_FB_MECHANICAL
     MyFloat Area_weighted_sum[AREA_WEIGHTED_SUM_ELEMENTS];
 #endif
+#ifdef GALSF_FB_THERMALSTO
+    MyDouble StellarMass,SNII_AvailableEnergyPerUnitMass,SNII_EnergyPerUnitMass;
+#endif
 #ifdef METALS
     MyDouble yields[NUM_METAL_SPECIES];
 #endif

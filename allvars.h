@@ -1845,6 +1845,14 @@ extern struct global_data_all_processes
   double InitStellarAgeinGyr;
 #endif
 
+#if defined(GALSF_FB_THERMALSTO)
+  double SNII_Energy_ERG;
+  double SNII_Energy;
+  double SNII_EnergyFraction;
+  double SNII_EnergyPerUnitMass_ERGperG;
+  double SNII_EnergyPerUnitMass;
+#endif
+
 #if defined(BH_WIND_CONTINUOUS) || defined(BH_WIND_KICK) || defined(FLAG_NOT_IN_PUBLIC_CODE)
     double BAL_f_accretion;
     double BAL_v_outflow;

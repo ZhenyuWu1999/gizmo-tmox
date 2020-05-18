@@ -275,6 +275,15 @@ void begrun(void)
     All.SF_SchmidtLawCoeff_MSUNpYRpKPC2 = all.SF_SchmidtLawCoeff_MSUNpYRpKPC2;
 #endif //GALSF_EQS_POLYTROP
 
+
+#if defined(GALSF_FB_THERMALSTO) 
+   All.SNII_Energy_ERG = all.SNII_Energy_ERG;
+   All.SNII_Energy = all.SNII_Energy;
+   All.SNII_EnergyPerUnitMass_ERGperG = all.SNII_EnergyPerUnitMass_ERGperG;
+   All.SNII_EnergyPerUnitMass = all.SNII_EnergyPerUnitMass;
+   All.SNII_EnergyFraction = all.SNII_EnergyFraction;
+#endif
+
         
 
 #ifdef SPHAV_CD10_VISCOSITY_SWITCH
@@ -480,6 +489,18 @@ void set_units(void)
 #endif
 
 
+#if defined(GALSF_FB_THERMALSTO) 
+   All.SNII_Energy = All.SNII_Energy_ERG / All.UnitEnergy_in_cgs;
+   All.SNII_EnergyPerUnitMass = All.SNII_EnergyPerUnitMass_ERGperG * All.UnitMass_in_g / All.UnitEnergy_in_cgs; 
+   if(ThisTask == 0)
+   {
+       printf("SNII energy initialized.\n");
+       printf("Energy from 1 SNII = %e erg, [%e code units].\n",
+          All.SNII_Energy_ERG, All.SNII_Energy);
+       printf("Energy given = %e erg/solar_mass, [%e code units].\n", All.SNII_EnergyPerUnitMass_ERGperG * SOLAR_MASS, All.SNII_EnergyPerUnitMass);
+       fflush(stdout);
+   }
+#endif
     
 #ifdef DM_FUZZY
     /* For Schroedinger equation: this encodes the coefficient with the mass of the particle: units vel*L = hbar / particle_mass. This is the key variable used throughout */
@@ -1062,7 +1083,19 @@ void read_parameter_file(char *fname)
         id[nt++] = REAL;
 #endif
         
+#if defined(GALSF_FB_THERMALSTO)
+        strcpy(tag[nt],"SNII_Energy_ERG");
+        addr[nt] = &All.SNII_Energy_ERG;
+        id[nt++] = REAL;
 
+        strcpy(tag[nt],"SNII_EnergyFraction");
+        addr[nt] = &All.SNII_EnergyFraction;
+        id[nt++] = REAL;
+
+        strcpy(tag[nt],"SNII_EnergyPerUnitMass_ERGperG");
+        addr[nt] = &All.SNII_EnergyPerUnitMass_ERGperG;
+        id[nt++] = REAL;
+#endif
         
 
 

@@ -53,6 +53,11 @@ struct INPUT_STRUCT_NAME
 #ifdef METALS
     MyDouble yields[NUM_METAL_SPECIES];
 #endif
+#ifdef GALSF_FB_THERMALSTO
+    MyDouble StellarMass,SNII_AvailableEnergyPerUnitMass;
+    int NumNgb;
+    unsigned int id;
+#endif
     int NodeList[NODELISTLENGTH];
 }
 *DATAIN_NAME, *DATAGET_NAME;
@@ -64,6 +69,16 @@ void particle2in_addthermalFB(struct INPUT_STRUCT_NAME *in, int i, int loop_iter
     int k; in->Hsml=PPP[i].Hsml; in->wt_sum=P[i].DensAroundStar; for(k=0;k<3;k++) {in->Pos[k]=P[i].Pos[k];} // simple kernel-weighted deposition
     struct addFB_evaluate_data_in_ local; particle2in_addFB_fromstars(&local,i,0); // get feedback properties from generic routine //
     in->Msne = local.Msne; in->Esne = 0.5 * local.Msne * local.SNe_v_ejecta*local.SNe_v_ejecta; // assign mass and energy to be used below
+#ifdef GALSF_FB_THERMALSTO
+    // These parameters should be defined/calculated at particle2in_addFB_fromstars
+    in->SNII_AvailableEnergyPerUnitMass = local.SNII_AvailableEnergyPerUnitMass;
+    in->StellarMass = local.StellarMass; 
+    // Need total gas mass neighbours but tricky so
+    // doing this hack
+    in->NumNgb = P[i].NumNgb;
+    // id for random number
+    in->id = P[i].ID;
+#endif
 #ifdef METALS
     for(k=0;k<NUM_METAL_SPECIES;k++) {in->yields[k]=local.yields[k];} // assign yields //
 #endif
@@ -160,8 +175,23 @@ int addthermalFB_evaluate(int target, int mode, int *exportflag, int *exportnode
                 for(k=0;k<NUM_METAL_SPECIES;k++) {P[j].Metallicity[k]=(1-dM_ejecta_in/P[j].Mass)*P[j].Metallicity[k] + dM_ejecta_in/P[j].Mass*local.yields[k];}
 #endif
                 /* inject energy */
+#ifdef GALSF_FB_THERMALSTO
+                // Need total mass of neighbours 
+                // HACK!! Assuming all neighbours have same mass
+                // should not be that bad
+                double ngb_mass = local.NumNgb*P[j].Mass;
+                if (get_random_number(P[j].ID + local.id) < 
+                    local.SNII_AvailableEnergyPerUnitMass / All.SNII_EnergyPerUnitMass *
+                    local.StellarMass / ngb_mass) 
+                {
+                    SphP[j].InternalEnergy += All.SNII_EnergyPerUnitMass*P[j].Mass;
+                    SphP[j].InternalEnergyPred += All.SNII_EnergyPerUnitMass*P[j].Mass;
+                }
+#endif
+#ifndef GALSF_FB_THERMALSTO
                 SphP[j].InternalEnergy += wk * local.Esne / P[j].Mass;
                 SphP[j].InternalEnergyPred += wk * local.Esne / P[j].Mass;
+#endif //GALSF_FB_THERMALSTO
 #ifdef GALSF_FB_TURNOFF_COOLING
                 /* if the sub-grid 'cooling turnoff' model is enabled, turn off cooling for the 'blastwave timescale',
                  which is physically the timescale for the blastwave to be completely stopped by ISM ram-pressure
@@ -171,7 +201,7 @@ int addthermalFB_evaluate(int target, int mode, int *exportflag, int *exportnode
                 double pressure_to_p4 = (1/All.cf_afac1)*density_to_n*U_TO_TEMP_UNITS / 1.0e4; 
                 double dt_ram = 7.08 * pow(Esne51*SphP[j].Density*density_to_n,0.34) * pow(SphP[j].Pressure*pressure_to_p4,-0.70) / (All.UnitTime_in_Megayears/All.HubbleParam);
                 if(dt_ram > SphP[j].DelayTimeCoolingSNe) SphP[j].DelayTimeCoolingSNe = dt_ram;
-#endif
+#endif //GALSF_FB_TURNOFF_COOLING
             } // for(n = 0; n < numngb; n++)
         } // while(startnode >= 0)
         if(mode == 1)

@@ -114,6 +114,18 @@ void particle2in_addFB_fromstars(struct addFB_evaluate_data_in_ *in, int i, int 
     // 'dummy' example model assumes all SNe are identical with IMF-averaged properties from the AGORA model (Kim et al., 2016 ApJ, 833, 202)
     in->Msne = P[i].SNe_ThisTimeStep * (14.8*SOLAR_MASS)/(All.UnitMass_in_g/All.HubbleParam); // assume every SNe carries 14.8 solar masses (IMF-average)
     in->SNe_v_ejecta = 2.607e8 / All.UnitVelocity_in_cm_per_s; // assume ejecta are ~2607 km/s [KE=1e51 erg, for M=14.8 Msun]
+#ifdef GALSF_FB_THERMALSTO
+    // Modifications done so that above numbers are consistent
+    // Assuming SNII_EnergyFraction=1.0
+    in->StellarMass = P[i].Mass;
+    in->SNII_AvailableEnergyPerUnitMass = 0.5*in->Msne*in->SNe_v_ejecta*in->SNe_v_ejecta/P[i].Mass;
+    //in->SNII_AvailableEnergyPerUnitMass = P[i].SNe_ThisTimeStep * SNII_Energy/P[i].Mass;
+    // The parameter below is set to make sure that
+    // the gas particle gets heated to the DeltaT we want
+    // 1) We obtain DeltaE per solar mass from DeltaT:
+    // in->SNII_EnergyPerUnitMass = DeltaT*kB/(mu*mH*(gamma-1.0))
+    in->SNII_EnergyPerUnitMass = All.SNII_EnergyPerUnitMass;
+#endif
 #ifdef METALS
     int k; for(k=0;k<NUM_METAL_SPECIES;k++) {in->yields[k]=0.178*All.SolarAbundances[k]/All.SolarAbundances[0];} // assume a universal solar-type yield with ~2.63 Msun of metals
     if(NUM_METAL_SPECIES>=10) {in->yields[1] = 0.4;} // (catch for Helium, which the above scaling would give bad values for)
