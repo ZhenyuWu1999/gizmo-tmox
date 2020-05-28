@@ -1017,7 +1017,7 @@ void init_eqs_polytrop(void)
     if(All.PhysDensThresh == 0)
     {
 #if defined(GALSF_SUBGRID_WINDS)
-        if(All.WindEfficiency > 0) {if(ThisTask == 0) {printf("Windspeed: %g\n", sqrt(2 * All.WindEnergy     Fraction * All.FactorSN * All.EgySpecSN / (1 - All.FactorSN) / All.WindEfficiency));}}
+        if(All.WindEfficiency > 0) {if(ThisTask == 0) {printf("Windspeed: %g\n", sqrt(2 * All.WindEnergyFraction * All.FactorSN * All.EgySpecSN / (1 - All.FactorSN) / All.WindEfficiency));}}
 #endif // GALSF_SUBGRID_WINDS
     }
 }

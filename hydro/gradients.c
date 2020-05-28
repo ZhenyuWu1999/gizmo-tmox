@@ -72,7 +72,7 @@ int GasGrad_isactive(int i)
     if(P[i].Mass <= 0) return 0;
     if(SphP[i].Density <= 0 || PPP[i].Hsml <= 0) return 0;
 #if defined(GALSF_SUBGRID_WINDS) && !defined(TURB_DIFF_DYNAMIC)
-    if(SphP[j].DelayTime > 0) return 0;
+    if(SphP[i].DelayTime > 0) return 0;
 #endif
     return 1;
 }
