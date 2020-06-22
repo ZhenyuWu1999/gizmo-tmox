@@ -162,7 +162,7 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
             double nH0_guess, nHp_guess, nHe0_guess, nHep_guess, nHepp_guess;
             gr_float energy;
             energy = *All.GrackleFieldData.internal_energy;
-            convert_u_to_temp(energy, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess); /* need to update *ne_guess for tabular!!, this may be wrong, but I don't care */
+            onvert_u_to_temp(energy, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess, &mu); //need to update *ne_guess for tabular!!, this may be wrong
 #ifdef RT_CHEM_PHOTOION
             if(target >= 0)
             {
@@ -281,11 +281,11 @@ void InitGrackle(void)
      * IMPORTANT: at the moment the density is already converted into proper frame before calling the cooling routine,
      * so it's better to set this = 0 and only change a_value at every timestep.
      */
-    All.GrackleUnits.comoving_coordinates = 0;
-    All.GrackleUnits.density_units        = All.UnitDensity_in_cgs * All.HubbleParam * All.HubbleParam;
-    All.GrackleUnits.length_units         = All.UnitLength_in_cm / All.HubbleParam;
-    All.GrackleUnits.time_units           = All.UnitTime_in_s / All.HubbleParam;
-    All.GrackleUnits.velocity_units       = All.UnitVelocity_in_cm_per_s;
+    All.GrackleUnits.comoving_coordinates = 0; //All.ComovingIntegrationOn; // 1 if cosmological sim, 0 if not
+    All.GrackleUnits.density_units        = UNIT_DENSITY_IN_CGS;
+    All.GrackleUnits.length_units         = UNIT_LENGTH_IN_CGS;
+    All.GrackleUnits.time_units           = UNIT_TIME_IN_CGS;
+    All.GrackleUnits.velocity_units       = UNIT_VEL_IN_CGS;
     All.GrackleUnits.a_units              = 1.0; /* units for the expansion factor -> this is a legacy of ENZO, there isn't anything like this in GIZMO. */
     
     double a_value = 1.0;
@@ -372,7 +372,7 @@ void InitGrackle(void)
     /* Flag to enable H2 cooling attenuation from Ripamonti & Abel (2004). Default: 0. */
     my_grackle_data->h2_optical_depth_approximation    = 0;
     
-    /* Intensity of a constant Lyman-Werner H2 photo-dissociating radiation field,
+    /* Rad Intensity of a constant Lyman-Werner H2 photo-dissociating radiation field,
      * in units of 10-21 erg s-1 cm-2 Hz-1 sr-1. Default: 0.
      */
     my_grackle_data->LWbackground_intensity            = 0;
