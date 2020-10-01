@@ -158,12 +158,13 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
 #endif
 
 /* if equilibrium chemistry and RT enabled compute H and He abundances with GIZMO default method */
+#ifdef RT_CHEM_PHOTOION
 #if (COOL_GRACKLE_CHEMISTRY == 0)
-            double nH0_guess, nHp_guess, nHe0_guess, nHep_guess, nHepp_guess;
+            double nH0_guess, nHp_guess, nHe0_guess, nHep_guess, nHepp_guess, mu, temp;
+            nH0_guess = DMAX(0,DMIN(1,1.-ne_guess/1.2));
             gr_float energy;
             energy = *All.GrackleFieldData.internal_energy;
-            convert_u_to_temp(energy, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess, &mu); /* need to update *ne_guess for tabular!!, this may be wrong, but I don't care */
-#ifdef RT_CHEM_PHOTOION
+            temp = convert_u_to_temp(energy, rho, target, &ne_guess, &nH0_guess, &nHp_guess, &nHe0_guess, &nHep_guess, &nHepp_guess, &mu); /* need to update *ne_guess for tabular!!, this may be wrong, but I don't care */
             if(target >= 0)
             {
                 SphP[target].HI                         = nH0_guess;
