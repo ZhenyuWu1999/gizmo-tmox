@@ -130,10 +130,8 @@ void do_the_cooling_for_particle(int i)
             /* physical pressure */
             double pressure = (GAMMA_DEFAULT-1.0) * All.EOSPhysDensThresh * egycurrent *
                 pow(SphP[i].Density * All.cf_a3inv / All.EOSPhysDensThresh, All.SF_EOSGammaEffective);
-            /* convert pressure to comoving pressure */
-            pressure /= pow(All.cf_a3inv, GAMMA_DEFAULT);
             /* Effective energy */
-            double egyeff = pressure / (SphP[i].Density * (GAMMA_DEFAULT-1.0) );
+            double egyeff = pressure / (SphP[i].Density * All.cf_a3inv * (GAMMA_DEFAULT-1.0) );
             /* And we overwrite ONLY IF egyeff
              * is higher than its current energy */
             unew = DMAX(unew, egyeff);
