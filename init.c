@@ -114,8 +114,11 @@ void init(void)
     set_cosmo_factors_for_current_time();
     
     
-#if defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
+#if defined(COOLING) 
     IonizeParams();
+#ifdef COOL_GRACKLE_LWB
+    LymanWernerParams();
+#endif
 #endif
     
     if(All.ComovingIntegrationOn)

@@ -35,6 +35,11 @@ double GetCoolingTime(double u_old, double rho,  double ne_guess, int target);
 double DoInstabilityCooling(double m_old, double u, double rho, double dt, double fac, double ne_guess, int target);
 
 #ifdef COOL_GRACKLE
+#ifdef COOL_GRACKLE_LWB
+void LymanWernerParamsTable(void);
+void LymanWernerParams(void); 
+void ReadLymanWernerParams(char *fname); 
+#endif
 void InitGrackle(void);
 double CallGrackle(double u_old, double rho, double dt, double ne_guess, int target, int mode);
 #endif

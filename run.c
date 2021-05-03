@@ -210,12 +210,17 @@ void run(void)
 
 void set_non_standard_physics_for_current_time(void)
 {
-#if defined(COOLING) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
+#if defined(COOLING)  
     /* set UV background for the current time */
     IonizeParams();
+#if defined (COOL_GRACKLE) && defined(COOL_GRACKLE_LWB)
+    LymanWernerParams();
 #endif
+
+#endif
+
     
-#if defined(COOL_METAL_LINES_BY_SPECIES) && !defined(FLAG_NOT_IN_PUBLIC_CODE) 
+#if defined(COOL_METAL_LINES_BY_SPECIES)  
     /* load the metal-line cooling tables appropriate for the UV background */
     if(All.ComovingIntegrationOn) LoadMultiSpeciesTables();
 #endif

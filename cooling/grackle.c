@@ -111,6 +111,24 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
     *All.GrackleFieldData.DI_density                    = *All.GrackleFieldData.density * tiny;
     *All.GrackleFieldData.DII_density                   = *All.GrackleFieldData.density * tiny;
     *All.GrackleFieldData.HDI_density                   = *All.GrackleFieldData.density * tiny;
+#ifdef COOL_GRACKLE_LWB      /* LW_Background */
+    All.GrackleFieldData.RT_heating_rate                = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_HI_ionization_rate          = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_HeI_ionization_rate         = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_HeII_ionization_rate        = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_H2_dissociation_rate        = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_HM_dissociation_rate        = malloc(sizeof(gr_float));
+    All.GrackleFieldData.RT_H2II_dissociation_rate      = malloc(sizeof(gr_float));
+    // Transform rates to code units
+    *All.GrackleFieldData.RT_heating_rate               = 0.0;
+    *All.GrackleFieldData.RT_HI_ionization_rate         = 0.0;
+    *All.GrackleFieldData.RT_HeI_ionization_rate        = 0.0;
+    *All.GrackleFieldData.RT_HeII_ionization_rate       = 0.0;
+    *All.GrackleFieldData.RT_H2_dissociation_rate       = All.k_H2I * All.GrackleUnits.time_units;
+    *All.GrackleFieldData.RT_HM_dissociation_rate       = All.k_HM * All.GrackleUnits.time_units;
+    *All.GrackleFieldData.RT_H2II_dissociation_rate     = All.k_H2II * All.GrackleUnits.time_units;
+    //if(ThisTask == 0) printf(" ..Assigned LWB values to pass to grackle in CallGrackle.  k_HM = %e; k_H2II = %e; k_H2I = %e.\n", All.k_HM, All.k_H2II, All.k_H2I);
+#endif
 
 #if (COOL_GRACKLE_CHEMISTRY >= 2)      /* Atomic+(H2I+H2II+HM) */
     *All.GrackleFieldData.H2I_density                   = *All.GrackleFieldData.density * SphP[target].grH2I;
@@ -130,6 +148,7 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
     switch(mode) {
         case 0:  /* returns the new internal energy; in non-eq run it evolves the abundances */
         {
+
     	    if(solve_chemistry(&All.GrackleUnits,
     				&All.GrackleFieldData,
     				dt) == 0)	{
@@ -258,7 +277,16 @@ double CallGrackle(double u_old, double rho, double dt, double ne_guess, int tar
     free(All.GrackleFieldData.DI_density);
     free(All.GrackleFieldData.DII_density);
     free(All.GrackleFieldData.HDI_density);
- #endif
+#ifdef COOL_GRACKLE_LWB      /* LW_Background */
+    free(All.GrackleFieldData.RT_heating_rate);
+    free(All.GrackleFieldData.RT_HI_ionization_rate);
+    free(All.GrackleFieldData.RT_HeI_ionization_rate);
+    free(All.GrackleFieldData.RT_HeII_ionization_rate);
+    free(All.GrackleFieldData.RT_H2_dissociation_rate);
+    free(All.GrackleFieldData.RT_HM_dissociation_rate);
+    free(All.GrackleFieldData.RT_H2II_dissociation_rate);
+#endif
+#endif
 
     return returnval;
 }
@@ -384,7 +412,12 @@ void InitGrackle(void)
 
 
     /* flag to include RT */
+    /* This enables H2I, HM, H2II rates corrections 
+     * in grackle per particle but also allows
+     * the possibility of using a background radiation
+     * */
     my_grackle_data->use_radiative_transfer            = 0;
+
 
     /* For both UV bkgd and RT; options for length scale:
      *     1: Sobolev-like (from WG11)
@@ -392,7 +425,7 @@ void InitGrackle(void)
      *     3: local Jeans length
      * Default: 0.
      */
-    my_grackle_data->H2_self_shielding                 = 0;
+    my_grackle_data->H2_self_shielding                 = 3;
 
     /* Flag for self-shielding from UV bkgd. Default: 0. */
     my_grackle_data->self_shielding_method             = 0;

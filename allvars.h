@@ -2076,6 +2076,11 @@ extern struct global_data_all_processes
 #if defined(COOLING) && defined(COOL_GRACKLE)
     code_units GrackleUnits;
     grackle_field_data GrackleFieldData;
+#if defined(COOL_GRACKLE_LWB)
+  double k_H2I;
+  double k_HM;
+  double k_H2II;
+#endif
 #endif
 }
 All;

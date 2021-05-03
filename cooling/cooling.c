@@ -1223,6 +1223,95 @@ void IonizeParamsTable(void)
 }
 
 
+#ifdef COOL_GRACKLE_LWB
+
+/* table input (from file LWB_TMoX) for LW parameters */
+
+#define JAMPL_LW    1.0     /* Amplitude factor relative to input table */
+#define TABLESIZE_LW 250        /* Max # of lines in LWB_TMoX */
+static float inlogz_LW[TABLESIZE_LW];
+static float kH2I[TABLESIZE_LW], kHM[TABLESIZE_LW], kH2II[TABLESIZE_LW];
+static int nheattab_LW;     /* length of table */
+
+/* This function is called in InitCool,
+ * itself called in begrun (file begrun.c).
+ * Read the LWB_TMoX file, obviously only at the beginning of the run.
+ */
+void ReadLymanWernerParams(char *fname)
+{
+    int i;FILE *fdcool;
+    if(!(fdcool = fopen(fname, "r"))) {printf(" Cannot read Lyman-Werner table in file `%s'. Make sure the correct file is placed in the code run-time directory, and that any leading comments (e.g. lines preceded by ##) are deleted from the file.\n", fname); endrun(456);}
+    for(i = 0; i < TABLESIZE_LW; i++) {kH2I[i] = 0;}
+    for(i = 0; i < TABLESIZE_LW; i++) {if(fscanf(fdcool, "%g %g %g %g", &inlogz_LW[i], &kH2I[i], &kHM[i], &kH2II[i]) == EOF) {break;}}
+    fclose(fdcool);
+    All.k_H2I = 0.0;
+    All.k_HM = 0.0;
+    All.k_H2II = 0.0;
+    for(i = 0, nheattab_LW = 0; i < TABLESIZE_LW; i++) {if(kH2I[i] != 0.0) {nheattab_LW++;} else {break;}}  /*  nheattab_LW is the number of entries in the table */
+    if(ThisTask == 0) printf(" ..read ionization table [LWB_TMoX] with %d entries in file `%s'. Make sure to cite the authors from which the LW background was compiled! (See the TMoX wiki for the correct references).\n", nheattab_LW, fname);
+}
+
+
+void LymanWernerParams(void)
+{
+    LymanWernerParamsTable();
+}
+
+
+/* This function is called in LymanWernerParams,
+ * itself called in init (file init.c) and run (file run.c).
+ * Interpolate between redshift to find the appropriate value for the LWB.
+ */
+void LymanWernerParamsTable(void)
+{
+    int i, ilow;
+    double logz, dzlow, dzhi;
+    double redshift;
+    double k_H2I, k_HM, k_H2II;
+
+    if(All.ComovingIntegrationOn)
+        {redshift = 1 / All.Time - 1;}
+    else
+    {
+        /* in non-cosmological mode, still use, but adopt z=0 LW background */
+        redshift = 0;
+    }
+
+    logz = log10(redshift + 1.0);
+    ilow = 0;
+    for(i = 0; i < nheattab_LW; i++)
+    {
+        if(inlogz_LW[i] < logz)
+            ilow = i;
+        else
+            break;
+    }
+
+    dzlow = logz - inlogz_LW[ilow];
+    dzhi = inlogz_LW[ilow + 1] - logz;
+
+    if(logz < inlogz_LW[0] || logz > inlogz_LW[nheattab_LW - 1] || kH2I[ilow] == 0 || kH2I[ilow + 1] == 0 || nheattab_LW == 0)
+    {
+        k_H2I = k_HM = k_H2II = 0;
+        if(ThisTask == 0) printf(" ..Update LWB rates at z = %f (cond) -> k_H2I = %e; k_HM = %e; k_H2II = %e.\n", redshift, k_H2I, k_HM, k_H2II);
+        return;
+    }
+
+    k_H2I = JAMPL_LW * pow(10., (dzhi * log10(kH2I[ilow]) + dzlow * log10(kH2I[ilow + 1])) / (dzlow + dzhi));
+    k_HM = JAMPL_LW * pow(10., (dzhi * log10(kHM[ilow]) + dzlow * log10(kHM[ilow + 1])) / (dzlow + dzhi));
+    k_H2II = JAMPL_LW * pow(10., (dzhi * log10(kH2II[ilow]) + dzlow * log10(kH2II[ilow + 1])) / (dzlow + dzhi));
+
+    All.k_H2I = k_H2I;
+    All.k_HM = k_HM;
+    All.k_H2II = k_H2II;
+
+    if(ThisTask == 0) printf(" ..Update LWB rates at z = %f -> k_H2I = %e; k_HM = %e; k_H2II = %e.\n", redshift, k_H2I, k_HM, k_H2II);
+    return;
+}
+
+
+#endif
+
 void SetZeroIonization(void)
 {
     gJHe0 = gJHep = gJH0 = 0; epsHe0 = epsHep = epsH0 = 0; J_UV = 0;
@@ -1323,6 +1412,10 @@ void InitCool(void)
     set_cosmo_factors_for_current_time();
     
 #ifdef COOL_GRACKLE
+#ifdef COOL_GRACKLE_LWB
+    ReadLymanWernerParams("LWB_TMOX");
+    LymanWernerParams(); 
+#endif
     InitGrackle();
 #endif
     
@@ -1330,6 +1423,7 @@ void InitCool(void)
     MakeCoolingTable();
     ReadIonizeParams("TREECOOL");
     IonizeParams();
+
 #ifdef COOL_METAL_LINES_BY_SPECIES
     LoadMultiSpeciesTables();
 #endif
