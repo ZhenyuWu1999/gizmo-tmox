@@ -41,7 +41,7 @@ void add_analytic_gravitational_forces()
     //GravAccel_GrowingDiskPotential();   // time-dependent (adiabatically growing) disk
     //GravAccel_StaticNFW();              // spherical NFW profile
     //GravAccel_PaczynskyWiita();         // Paczynsky-Wiita pseudo-Newtonian potential
-    GravAccel_Newtonian();                // Newtonian potential for point source with softening eps
+    GravAccel_DFPlummer();                // Newtonian potential for point source with softening eps
     //#ifdef BOX_SHEARING
     //GravAccel_ShearingSheet();            // adds coriolis and centrifugal terms for shearing-sheet approximation
     //#endif
@@ -51,7 +51,7 @@ void add_analytic_gravitational_forces()
 #endif
 }
 
-void GravAccel_Newtonian(){
+void GravAccel_DFPlummer(){
   // Plummer Potential for DF Idealised Tests
   double GRAV  = All.G;   // Pull grav constant value (in code units)
   double MPERT = 1.e-5;  // Set mass of perturber (in 10e+10 M_solar)
