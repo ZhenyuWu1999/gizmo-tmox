@@ -177,7 +177,8 @@ HDF5LIB  = -L$(HDF5_HOME)/lib -lhdf5 -lz
 endif
 
 ## module purge
-## module load intel/2019 openmpi/3.1.2/gcc/7.3.0 hdf5/1.10.4/gcc/7
+## module load intel/2019 openmpi/3.1.2/gcc/7.3.0 hdf5/1.10
+## updated: module load mpich/3.4.1/gcc-noIB hdf5/1.12.0/mpich/gcc-9 fftw/2.1.5/gcc/mpich
 
 
 
