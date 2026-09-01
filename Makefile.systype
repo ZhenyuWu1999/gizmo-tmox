@@ -8,6 +8,7 @@
 
 
 SYSTYPE="cuillin"
+#SYSTYPE="LocalMac"
 #SYSTYPE="Frontera"
 #SYSTYPE="Stampede2"
 #SYSTYPE="Wheeler"

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 from pathlib import Path
 
 import h5py
@@ -20,12 +21,6 @@ gamma = 5.0 / 3.0
 density = 1.0
 pressure_offset = 0.0
 double_precision = False
-
-glass_path = Path(
-    f"/home/zwu/SWIFT/examples/HydroTests/GreshoVortex_2D/glassPlane_{resolution}.hdf5"
-)
-output_path = TEST_DIR / "ICs" / f"gresho_ics_glass{resolution}.hdf5"
-
 
 def load_glass_plane(path):
     with h5py.File(path, "r") as handle:
@@ -126,6 +121,31 @@ def write_gizmo_ic(
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Generate a GIZMO Gresho IC from a SWIFT glass plane."
+    )
+    parser.add_argument(
+        "--glass",
+        type=Path,
+        default=Path.home()
+        / "SWIFT"
+        / "examples"
+        / "HydroTests"
+        / "GreshoVortex_2D"
+        / f"glassPlane_{resolution}.hdf5",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=TEST_DIR / "ICs" / f"gresho_ics_glass{resolution}.hdf5",
+    )
+    args = parser.parse_args()
+
+    glass_path = args.glass.expanduser().resolve()
+    output_path = args.output.expanduser().resolve()
+    if not glass_path.is_file():
+        parser.error(f"glass file does not exist: {glass_path}")
+
     coords, ids, boxsize = load_glass_plane(glass_path)
     write_gizmo_ic(
         output_path,

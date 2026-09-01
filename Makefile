@@ -337,6 +337,27 @@ endif
 
 
 #----------------------------
+ifneq (,$(filter LocalMac "LocalMac",$(SYSTYPE)))
+CC       =  mpicc
+CXX      =  mpicxx
+# The current hydro-only tests do not need a Fortran runtime.
+FC       =  $(CC)
+OPTIMIZE = -O3 -g -Wall -Wno-unknown-pragmas
+GMP_INCL = -I/opt/homebrew/include
+GMP_LIBS = -L/opt/homebrew/lib
+MKL_INCL = #
+MKL_LIBS = #
+GSL_INCL = -I/opt/homebrew/include
+GSL_LIBS = -L/opt/homebrew/lib
+FFTW_INCL= -I/opt/homebrew/include
+FFTW_LIBS= -L/opt/homebrew/lib
+HDF5INCL = -I/opt/homebrew/include -DH5_USE_16_API
+HDF5LIB  = -L/opt/homebrew/lib -lhdf5 -lz
+MPICHLIB = # Open MPI is supplied by the mpicc wrapper.
+OPT     += -DDISABLE_ALIGNED_ALLOC
+endif
+
+#----------------------------
 ifeq ($(SYSTYPE),"MacBookPro")
 CC       =  mpicc
 CXX      =  mpiccxx
@@ -1296,4 +1317,3 @@ compile_time_info.c: $(CONFIG)
 
 clean:
 	rm -f $(OBJS) $(FOBJS) $(EXEC) *.oo *.c~ compile_time_info.c GIZMO_config.h
-
